@@ -1,18 +1,20 @@
 {
-  "name": "markv-cli",
+  "name": "markvu",
   "version": "0.0.1",
   "description": "Offline-first interactive visual reading & human-AI review canvas for Markdown, Vue 3, SVG, HTML, KaTeX, Mermaid, and Chart.js",
+  "author": "iluluyu",
   "license": "MIT",
   "type": "module",
   "repository": {
     "type": "git",
-    "url": "https://github.com/iluluyu/markv.git"
+    "url": "git+https://github.com/iluluyu/markvu.git"
   },
-  "homepage": "https://github.com/iluluyu/markv#readme",
+  "homepage": "https://github.com/iluluyu/markvu#readme",
   "bugs": {
-    "url": "https://github.com/iluluyu/markv/issues"
+    "url": "https://github.com/iluluyu/markvu/issues"
   },
   "keywords": [
+    "markvu",
     "markdown",
     "preview",
     "vue",
@@ -21,12 +23,11 @@
     "canvas",
     "annotation",
     "offline",
-    "slidev",
     "academic",
     "cli"
   ],
   "bin": {
-    "markv": "./bin/markv.mjs"
+    "markvu": "bin/markvu.mjs"
   },
   "exports": {
     ".": "./src/index.mjs",
@@ -44,9 +45,10 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "dev": "node bin/markv.mjs",
+    "dev": "node bin/markvu.mjs",
     "test": "node --test test/*.test.mjs",
-    "test:browser": "node test/browser-canvas.mjs && node test/browser-islands.mjs && node test/browser-review.mjs && node test/browser-theme.mjs"
+    "test:browser": "node test/browser-canvas.mjs && node test/browser-islands.mjs && node test/browser-review.mjs && node test/browser-theme.mjs",
+    "prepublishOnly": "npm test"
   },
   "dependencies": {
     "@vue/compiler-dom": "^3.5.48",

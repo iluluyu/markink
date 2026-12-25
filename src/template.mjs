@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,8 +14,32 @@ import {
 } from "./workspace.mjs";
 
 const SCRIPTS_DIR = dirname(fileURLToPath(import.meta.url));
-const SKILL_DIR = resolve(SCRIPTS_DIR, "..");
-const NODE_MODULES = resolve(SKILL_DIR, "node_modules");
+
+// Resolve dependency package directories via Node's ESM resolver so assets work
+// across nested (npm -g), hoisted (npx / local npm / yarn / bun), and pnpm layouts.
+function resolvePackageDir(pkgName) {
+  const entryPath = fileURLToPath(import.meta.resolve(pkgName));
+  let dir = dirname(entryPath);
+  while (true) {
+    const pkgJson = resolve(dir, "package.json");
+    if (existsSync(pkgJson)) {
+      try {
+        if (JSON.parse(readFileSync(pkgJson, "utf8")).name === pkgName) return dir;
+      } catch {}
+    }
+    const parent = dirname(dir);
+    if (parent === dir) {
+      throw new Error(`Cannot locate installed package directory for "${pkgName}".`);
+    }
+    dir = parent;
+  }
+}
+
+const KATEX_DIR = resolvePackageDir("katex");
+const HLJS_DIR = resolvePackageDir("highlight.js");
+const MERMAID_DIR = resolvePackageDir("mermaid");
+const CHARTJS_DIR = resolvePackageDir("chart.js");
+const VUE_DIR = resolvePackageDir("vue");
 
 const CLIENT_FILES = [
   "theme.js",
@@ -27,14 +52,14 @@ const CLIENT_FILES = [
 ];
 
 export const ASSET_PATHS = {
-  katexCss: resolve(NODE_MODULES, "katex/dist/katex.min.css"),
-  katexJs: resolve(NODE_MODULES, "katex/dist/katex.min.js"),
-  katexFontsDir: resolve(NODE_MODULES, "katex/dist/fonts"),
-  hljsCss: resolve(NODE_MODULES, "highlight.js/styles/github.min.css"),
-  hljsDarkCss: resolve(NODE_MODULES, "highlight.js/styles/github-dark.min.css"),
-  mermaidJs: resolve(NODE_MODULES, "mermaid/dist/mermaid.min.js"),
-  chartJs: resolve(NODE_MODULES, "chart.js/dist/chart.umd.min.js"),
-  vueJs: resolve(NODE_MODULES, "vue/dist/vue.global.prod.js"),
+  katexCss: resolve(KATEX_DIR, "dist/katex.min.css"),
+  katexJs: resolve(KATEX_DIR, "dist/katex.min.js"),
+  katexFontsDir: resolve(KATEX_DIR, "dist/fonts"),
+  hljsCss: resolve(HLJS_DIR, "styles/github.min.css"),
+  hljsDarkCss: resolve(HLJS_DIR, "styles/github-dark.min.css"),
+  mermaidJs: resolve(MERMAID_DIR, "dist/mermaid.min.js"),
+  chartJs: resolve(CHARTJS_DIR, "dist/chart.umd.min.js"),
+  vueJs: resolve(VUE_DIR, "dist/vue.global.prod.js"),
   canvasCss: resolve(SCRIPTS_DIR, "canvas.css"),
   clientDir: resolve(SCRIPTS_DIR, "client"),
   clientFiles: CLIENT_FILES,
@@ -290,7 +315,7 @@ export async function buildHtmlDocument(input, opts = {}) {
     : "";
 
   const canvasCss = await getCanvasCss();
-  const themeBootScript = `<script>(function(){var d=${safeJson(defaultTheme)},k="markv-theme",p=d;try{var s=localStorage.getItem(k);if(s==="auto"||s==="light"||s==="dark")p=s;}catch(_){}var dark=p==="dark"||(p==="auto"&&window.matchMedia&&matchMedia("(prefers-color-scheme:dark)").matches);var r=document.documentElement;r.dataset.themePref=p;r.dataset.theme=dark?"dark":"light";})();</script>`;
+  const themeBootScript = `<script>(function(){var d=${safeJson(defaultTheme)},k="markvu-theme",p=d;try{var s=localStorage.getItem(k);if(s==="auto"||s==="light"||s==="dark")p=s;}catch(_){}var dark=p==="dark"||(p==="auto"&&window.matchMedia&&matchMedia("(prefers-color-scheme:dark)").matches);var r=document.documentElement;r.dataset.themePref=p;r.dataset.theme=dark?"dark":"light";})();</script>`;
 
   return `<!doctype html>
 <html lang="zh-CN">

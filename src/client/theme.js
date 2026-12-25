@@ -1,7 +1,7 @@
 (function () {
   var app = (window.__MDP__ = window.__MDP__ || {});
   var boot = window.__MD_BOOT__ || {};
-  var STORAGE_KEY = 'markv-theme';
+  var STORAGE_KEY = 'markvu-theme';
   var VALID = Object.assign(Object.create(null), { auto: true, light: true, dark: true });
   var media = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 
@@ -45,7 +45,7 @@
     document.querySelectorAll('iframe.html-embed-frame').forEach(function (iframe) {
       if (!iframe.contentWindow) return;
       try {
-        iframe.contentWindow.postMessage({ type: 'markv-theme', theme: resolved }, '*');
+        iframe.contentWindow.postMessage({ type: 'markvu-theme', theme: resolved }, '*');
       } catch (_) {}
     });
   }
@@ -63,7 +63,7 @@
     syncUi(normalized, resolved);
     notifyEmbeds(resolved);
     if (changed) {
-      document.dispatchEvent(new CustomEvent('markv:theme', {
+      document.dispatchEvent(new CustomEvent('markvu:theme', {
         detail: { pref: normalized, theme: resolved },
       }));
     }

@@ -14,7 +14,7 @@ import { pathToFileURL } from "node:url";
 
 // Resolve Playwright from env or local node_modules
 let chromium;
-const envMod = process.env.MARKDOWN_PLAYWRIGHT_MODULE || process.env.MARKV_PLAYWRIGHT_MODULE;
+const envMod = process.env.MARKDOWN_PLAYWRIGHT_MODULE || process.env.MARKVU_PLAYWRIGHT_MODULE || process.env.MARKV_PLAYWRIGHT_MODULE;
 if (envMod) {
   ({ chromium } = await import(pathToFileURL(resolve(envMod)).href));
 } else {
@@ -28,13 +28,13 @@ if (envMod) {
 if (!chromium) throw new Error("Playwright not found in local environment.");
 const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || (existsSync("/usr/sbin/chromium") ? "/usr/sbin/chromium" : undefined);
 
-const dir = await mkdtemp(join(tmpdir(), "markv-theme-browser-"));
+const dir = await mkdtemp(join(tmpdir(), "markvu-theme-browser-"));
 const outDir = resolve(root, "artifacts/theme-check");
 await mkdir(outDir, { recursive: true });
 
 try {
   const sampleMd = join(dir, "showcase.md");
-  await writeFile(sampleMd, `# MarkV Visual Canvas
+  await writeFile(sampleMd, `# MarkVu Visual Canvas
 
 > [!SUMMARY]
 > Content-first Apple-minimal canvas with adaptive **Light & Dark Mode**, build-time KaTeX, live Vue 3 SFC widgets, Mermaid, and Chart.js.
@@ -50,7 +50,7 @@ $$
 | Method | Latency (ms) | Memory (MB) | Notes |
 |---|---:|---:|---|
 | Baseline | 142.4 | 191.0 | Full rebuild |
-| MarkV Cache | 4.8 | 34.2 | Incremental + gzip |
+| MarkVu Cache | 4.8 | 34.2 | Incremental + gzip |
 
 ## 2. Syntax Highlighting
 
@@ -112,7 +112,7 @@ graph LR
     assert.equal(lightState.mermaidSvgCount, 1);
     assert.equal(lightState.chartCount, 1);
 
-    await page.screenshot({ path: join(outDir, "markv-light.png"), fullPage: false });
+    await page.screenshot({ path: join(outDir, "markvu-light.png"), fullPage: false });
 
     // Click toolbar theme toggle -> switches to dark mode live
     await page.click("#theme-toggle-btn");
@@ -121,7 +121,7 @@ graph LR
     const darkState = await page.evaluate(() => ({
       theme: document.documentElement.dataset.theme,
       pref: document.documentElement.dataset.themePref,
-      saved: localStorage.getItem("markv-theme"),
+      saved: localStorage.getItem("markvu-theme"),
       paperBg: getComputedStyle(document.querySelector(".paper")).backgroundColor,
       bodyBg: getComputedStyle(document.body).backgroundColor,
       textColor: getComputedStyle(document.body).color,
@@ -138,7 +138,7 @@ graph LR
     assert.ok(darkState.mermaidHtml.includes("#233146") || darkState.mermaidHtml.includes("rgb(35, 49, 70)"),
       "Expected Mermaid diagram to re-render with dark palette");
 
-    await page.screenshot({ path: join(outDir, "markv-dark.png"), fullPage: false });
+    await page.screenshot({ path: join(outDir, "markvu-dark.png"), fullPage: false });
 
     assert.equal(await page.evaluate(() => Chart.getChart(document.querySelector("canvas.md-chart")).options.scales.x.ticks.color), "#437cbc");
     await page.emulateMedia({ media: "print" });

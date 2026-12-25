@@ -1,21 +1,29 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { exportStandaloneHtml, renderFileToHtml, startPreviewServer } from "../src/preview.mjs";
+import { ASSET_PATHS } from "../src/template.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const bin = resolve(root, "bin/markv.mjs");
+const bin = resolve(root, "bin/markvu.mjs");
 
 function runBin(...args) {
   return execFileSync(process.execPath, [bin, ...args], { encoding: "utf8" });
 }
 
+test("resolved offline vendor ASSET_PATHS all exist on disk", () => {
+  for (const key of ["katexCss", "katexJs", "katexFontsDir", "hljsCss", "hljsDarkCss", "mermaidJs", "chartJs", "vueJs", "canvasCss", "clientDir"]) {
+    assert.ok(existsSync(ASSET_PATHS[key]), `Expected ASSET_PATHS.${key} to exist: ${ASSET_PATHS[key]}`);
+  }
+});
+
 test("cached Markdown rechecks missing assets and custom private directories", async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), "markv-cache-"));
+  const dir = await mkdtemp(join(tmpdir(), "markvu-cache-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const md = join(dir, "doc.md");
   const asset = join(dir, "assets", "pic.png");
@@ -33,21 +41,21 @@ test("cached Markdown rechecks missing assets and custom private directories", a
   assert.equal(await readFile(md, "utf8"), "![pic](assets/pic.png)");
 });
 
-test("markv CLI supports --version, build subcommand, and --theme dark", async () => {
+test("markvu CLI supports --version, build subcommand, and --theme dark", async () => {
   const version = runBin("--version").trim();
   assert.match(version, /^\d+\.\d+\.\d+/);
 
-  const dir = await mkdtemp(join(tmpdir(), "markv-cli-"));
+  const dir = await mkdtemp(join(tmpdir(), "markvu-cli-"));
   try {
     const md = join(dir, "doc.md");
     const out = join(dir, "out.html");
-    await writeFile(md, "# MarkV Dark Canvas\n\n```js\nconst x = 42;\n```\n\n$$E = mc^2$$\n", "utf8");
+    await writeFile(md, "# MarkVu Dark Canvas\n\n```js\nconst x = 42;\n```\n\n$$E = mc^2$$\n", "utf8");
 
     const buildOut = JSON.parse(runBin("build", md, "-o", out, "--theme", "dark"));
     assert.equal(buildOut.out, out);
 
     const html = await readFile(out, "utf8");
-    assert.match(html, /markv-theme/);
+    assert.match(html, /markvu-theme/);
     assert.match(html, /defaultTheme":"dark"/);
     assert.match(html, /html\[data-theme="dark"\]/);
     assert.match(html, /id="theme-toggle-btn"/);
@@ -58,22 +66,20 @@ test("markv CLI supports --version, build subcommand, and --theme dark", async (
   }
 });
 
-test("markv server serves gzipped HTML, cached ETag assets (304), dual hljs CSS, and incremental renders", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "markv-perf-"));
+test("markvu server serves gzipped HTML, cached ETag assets (304), dual hljs CSS, and incremental renders", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "markvu-perf-"));
   try {
     await writeFile(join(dir, "a.md"), "# Page A\n\nLink to [[b]] and $a^2 + b^2 = c^2$.\n", "utf8");
     await writeFile(join(dir, "b.md"), "# Page B\n\n```ts\nexport const ok: boolean = true;\n```\n", "utf8");
 
     const server = await startPreviewServer([dir], { port: 0, theme: "dark" });
     try {
-      // HTML response supports gzip and injects dark default theme
       const htmlRes = await fetch(server.url, { headers: { "Accept-Encoding": "gzip" } });
       assert.equal(htmlRes.status, 200);
       const html = await htmlRes.text();
       assert.match(html, /defaultTheme":"dark"/);
       assert.match(html, /Page A/);
 
-      // Dual light+dark hljs CSS with ETag + 304 validation
       const cssRes1 = await fetch(`${server.url}/_preview-assets/hljs.css`);
       assert.equal(cssRes1.status, 200);
       const etag = cssRes1.headers.get("etag");
@@ -94,14 +100,11 @@ test("markv server serves gzipped HTML, cached ETag assets (304), dual hljs CSS,
       assert.equal(conditional.status, 304);
       assert.equal(htmlRes.headers.get("content-encoding"), "gzip");
 
-      // Theme client script is served with ETag
       const themeJs = await fetch(`${server.url}/_preview-assets/client/theme.js`);
       assert.equal(themeJs.status, 200);
-      assert.match(await themeJs.text(), /markv:theme/);
+      assert.match(await themeJs.text(), /markvu:theme/);
 
-      // Modify only page A and verify fresh render while B remains intact
       await writeFile(join(dir, "a.md"), "# Page A Updated\n\nStill links [[b]].\n", "utf8");
-      // Wait for watcher debounce/invalidation
       let updated = "";
       for (let i = 0; i < 30; i++) {
         updated = await (await fetch(server.url)).text();
@@ -119,8 +122,8 @@ test("markv server serves gzipped HTML, cached ETag assets (304), dual hljs CSS,
   }
 });
 
-test("markv review subcommands work end-to-end", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "markv-review-subcmd-"));
+test("markvu review subcommands work end-to-end", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "markvu-review-subcmd-"));
   try {
     const md = join(dir, "note.md");
     await writeFile(md, "# Review Doc\n\nParagraph to annotate.\n", "utf8");

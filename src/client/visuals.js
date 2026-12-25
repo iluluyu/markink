@@ -209,7 +209,7 @@
       if (iframe.contentWindow) {
         try {
           iframe.contentWindow.postMessage({ type: 'md-preview-measure' }, '*');
-          iframe.contentWindow.postMessage({ type: 'markv-theme', theme: theme }, '*');
+          iframe.contentWindow.postMessage({ type: 'markvu-theme', theme: theme }, '*');
         } catch (_) {}
       }
       if (!iframe._measureLoadBound) {
@@ -219,7 +219,7 @@
           try {
             if (iframe.contentWindow) {
               iframe.contentWindow.postMessage({ type: 'md-preview-measure' }, '*');
-              iframe.contentWindow.postMessage({ type: 'markv-theme', theme: currentTheme }, '*');
+              iframe.contentWindow.postMessage({ type: 'markvu-theme', theme: currentTheme }, '*');
             }
           } catch (_) {}
         });
@@ -360,7 +360,7 @@
 
     function applyChartTheme(chart, colors) {
       if (!chart || !chart.options) return;
-      var authored = chart._markvAuthoredOptions || {};
+      var authored = chart._markvuAuthoredOptions || {};
       if (authored.color == null) chart.options.color = colors.text;
       if (chart.options.scales) {
         Object.keys(chart.options.scales).forEach(function (k) {
@@ -392,7 +392,7 @@
           // Keep a snapshot before Chart.js resolves and mutates option objects.
           var authoredOptions = JSON.parse(JSON.stringify(cfg.options || {}));
           var chartInst = new Chart(canvas.getContext('2d'), cfg);
-          chartInst._markvAuthoredOptions = authoredOptions;
+          chartInst._markvuAuthoredOptions = authoredOptions;
           applyChartTheme(chartInst, colors);
           chartInst.update('none');
           activeCharts.push(chartInst);
@@ -512,7 +512,7 @@
     });
   }
 
-  document.addEventListener('markv:theme', function () {
+  document.addEventListener('markvu:theme', function () {
     if (app._rethemeVisuals) app._rethemeVisuals();
   });
 
