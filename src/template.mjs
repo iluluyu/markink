@@ -140,6 +140,7 @@ function buildSidebar(toc, docs) {
       ${docs ? `<nav id="documents-list" aria-label="所有文档">${docs}</nav>`
         : `<nav class="toc-nav" id="toc-nav" aria-label="目录">${outlineTree(toc)}</nav>`}
     </div>
+    <div class="toc-resize-handle" id="toc-resize-handle" role="separator" aria-orientation="vertical" aria-label="调整目录宽度" title="拖动调整目录宽度 · 双击重置" tabindex="0"></div>
   </aside>`;
 }
 

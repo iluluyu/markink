@@ -39,6 +39,7 @@
     logicalWidth = Math.min(maxW, Math.max(280, layoutEl.clientWidth - pad));
     paper.style.setProperty('--paper-logical-width', logicalWidth + 'px');
     paper.style.width = logicalWidth + 'px';
+    if (app.syncDesktopLayout) app.syncDesktopLayout();
   }
 
   function syncSidebarTuck() {
@@ -63,6 +64,7 @@
   }
 
   function notifyGeometry() {
+    if (app.syncDesktopLayout) app.syncDesktopLayout();
     updateProgress();
     syncSidebarTuck();
     if (app.syncScroll) app.syncScroll();

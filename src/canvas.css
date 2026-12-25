@@ -327,6 +327,7 @@ body.lightbox-open {
 
 .canvas-stage {
   position: relative;
+  left: var(--canvas-shift, 0px);
   margin: 0 auto;
 }
 
@@ -347,6 +348,49 @@ body.lightbox-open {
   display: flex;
   flex-direction: column;
   transition: opacity 0.16s ease, transform 0.16s ease;
+}
+
+body.toc-resizing,
+body.toc-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+body.toc-resizing iframe {
+  pointer-events: none !important;
+}
+.toc-resize-handle {
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  right: -5px;
+  width: 10px;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 2;
+}
+.toc-resize-handle::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 4px;
+  width: 2px;
+  border-radius: 99px;
+  background: var(--border-strong);
+  opacity: 0;
+  transition: opacity 0.14s ease, background-color 0.14s ease;
+}
+.toc-sidebar:hover .toc-resize-handle::after {
+  opacity: 0.45;
+}
+.toc-resize-handle:hover::after,
+.toc-resize-handle:focus-visible::after,
+body.toc-resizing .toc-resize-handle::after {
+  background: var(--accent);
+  opacity: 0.72;
+}
+.toc-resize-handle:focus-visible {
+  outline: none;
 }
 
 .toc-scroll {
@@ -504,7 +548,7 @@ body.canvas-zoom-tuck-left .toc-sidebar {
 }
 @media screen and (min-width: 1241px) {
   .md-content {
-    --wide-measure: min(100%, 100vw - 2 * (max(var(--toc-width), var(--rail-width)) + var(--island-edge) + 20px));
+    --wide-measure: var(--desktop-wide-measure, min(100%, 100vw - 2 * (max(var(--toc-width), var(--rail-width)) + var(--island-edge) + 20px)));
   }
 }
 .md-content > * {
@@ -1953,6 +1997,7 @@ html[data-theme="dark"] .fig-card img {
   .paper { padding: 68px 22px 42px; }
   body:not(.toc-open-mobile) .toc-sidebar { display: none; }
   .toc-sidebar { width: min(314px, calc(100% - 2 * var(--island-edge))); }
+  .toc-resize-handle { display: none; }
   body.toc-open-mobile .toc-sidebar { display: flex; }
   .tree-toggle { width: 26px; height: 34px; }
   .tree-toggle.section-expand { width: 18px; height: 32px; margin-inline-start: -18px; }
@@ -2014,7 +2059,7 @@ html[data-theme="dark"] .fig-card img {
     display: none !important;
   }
   .layout { display: block; overflow: visible; padding: 0; }
-  .canvas-stage { width: auto !important; height: auto !important; }
+  .canvas-stage { width: auto !important; height: auto !important; left: 0 !important; }
   .paper {
     width: 100% !important;
     transform: none !important;

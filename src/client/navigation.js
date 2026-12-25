@@ -162,13 +162,158 @@
         } else {
           document.body.classList.toggle('toc-collapsed');
         }
+        syncDesktopLayout();
       }
     });
   }
   if (closeBtn) {
     closeBtn.addEventListener('click', function () {
       if (isSmall()) document.body.classList.remove('toc-open-mobile');
-      else document.body.classList.add('toc-collapsed');
+      else {
+        document.body.classList.add('toc-collapsed');
+        syncDesktopLayout();
+      }
+    });
+  }
+
+  // Keep article prose and wide blocks clear of a widened TOC sidebar without overlapping
+  // the right annotation rail or disturbing the default centered layout.
+  function syncDesktopLayout() {
+    var root = document.documentElement;
+    var layout = app.layoutEl || document.querySelector('.layout');
+    if (!paper || !layout) return;
+    var scale = (Number(paper.dataset.zoom) || 100) / 100;
+    if (isSmall() || document.body.classList.contains('reading-mode') || scale > 1.001) {
+      root.style.removeProperty('--canvas-shift');
+      root.style.removeProperty('--desktop-wide-measure');
+      return;
+    }
+    var W = layout.clientWidth;
+    if (!W) return;
+    var rootStyle = getComputedStyle(root);
+    var edge = parseFloat(rootStyle.getPropertyValue('--island-edge')) || 12;
+    var gap = 20;
+    var tocVisible = Boolean(
+      sidebar &&
+      !document.body.classList.contains('toc-collapsed') &&
+      !document.body.classList.contains('canvas-zoom-tuck-left')
+    );
+    var railVisible = Boolean(
+      rail &&
+      !document.body.classList.contains('rail-collapsed') &&
+      !document.body.classList.contains('canvas-zoom-tuck-right')
+    );
+    var tocW = tocVisible ? sidebar.getBoundingClientRect().width : 0;
+    var railW = railVisible ? rail.getBoundingClientRect().width : 0;
+    var reservedRailW = rail ? (parseFloat(rootStyle.getPropertyValue('--rail-width')) || 300) : 0;
+
+    var paperStyle = getComputedStyle(paper);
+    var padX = (parseFloat(paperStyle.paddingLeft) || 0) + (parseFloat(paperStyle.paddingRight) || 0);
+    var innerMax = Math.max(320, paper.offsetWidth - padX);
+    var baseHalf = Math.max(284, reservedRailW) + edge + gap;
+    var baseMeasure = Math.max(320, Math.min(innerMax, Math.floor(W - 2 * baseHalf)));
+
+    var leftBound = tocVisible ? (edge + tocW + gap) : 16;
+    var rightBound = railVisible ? (W - edge - railW - gap) : (W - 24);
+    var corridorW = Math.max(320, Math.floor((rightBound - leftBound) / scale));
+
+    var measure = Math.min(baseMeasure, corridorW);
+    var center = W / 2;
+    var visualMeasure = measure * scale;
+    var neededShift = Math.max(0, leftBound - (center - visualMeasure / 2));
+    var maxRightShift = Math.max(0, rightBound - (center + visualMeasure / 2));
+    var maxStageShift = Math.max(0, Math.floor((W - 32 - paper.offsetWidth * scale) / 2));
+    var shift = Math.min(neededShift, maxRightShift, maxStageShift);
+
+    if (shift < neededShift - 0.5) {
+      var availHalf = (center + shift) - leftBound;
+      if (availHalf > 160) {
+        measure = Math.max(320, Math.min(measure, Math.floor((2 * availHalf) / scale)));
+      }
+    }
+
+    root.style.setProperty('--desktop-wide-measure', Math.round(measure) + 'px');
+    root.style.setProperty('--canvas-shift', Math.round(shift) + 'px');
+  }
+  app.syncDesktopLayout = syncDesktopLayout;
+
+  // ---- Draggable Left TOC Sidebar Resize (persisted in localStorage, double-click resets) ----
+  var tocResizeHandle = document.getElementById('toc-resize-handle');
+  var tocWidthKey = 'markink-toc-width';
+  function tocBounds() {
+    var min = 200;
+    var max = Math.max(min, Math.min(520, Math.floor(window.innerWidth * 0.42)));
+    return { min: min, max: max };
+  }
+  function applyTocWidth(widthPx, persist) {
+    var b = tocBounds();
+    var clamped = Math.round(Math.max(b.min, Math.min(b.max, widthPx)));
+    document.documentElement.style.setProperty('--toc-width', clamped + 'px');
+    if (tocResizeHandle) {
+      tocResizeHandle.setAttribute('aria-valuemin', String(b.min));
+      tocResizeHandle.setAttribute('aria-valuemax', String(b.max));
+      tocResizeHandle.setAttribute('aria-valuenow', String(clamped));
+    }
+    if (persist) {
+      try { localStorage.setItem(tocWidthKey, String(clamped)); } catch (_) {}
+    }
+    if (app.notifyGeometry) app.notifyGeometry();
+  }
+  function resetTocWidth() {
+    document.documentElement.style.removeProperty('--toc-width');
+    try { localStorage.removeItem(tocWidthKey); } catch (_) {}
+    if (app.notifyGeometry) app.notifyGeometry();
+  }
+  if (sidebar && tocResizeHandle) {
+    try {
+      var savedTocW = Number(localStorage.getItem(tocWidthKey));
+      if (Number.isFinite(savedTocW) && savedTocW >= 200) applyTocWidth(savedTocW, false);
+    } catch (_) {}
+
+    var resizeDrag = null;
+    tocResizeHandle.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0 || isSmall()) return;
+      e.preventDefault();
+      resizeDrag = {
+        id: e.pointerId,
+        startX: e.clientX,
+        startW: sidebar.getBoundingClientRect().width,
+      };
+      document.body.classList.add('toc-resizing');
+      tocResizeHandle.setPointerCapture(e.pointerId);
+    });
+    tocResizeHandle.addEventListener('pointermove', function (e) {
+      if (!resizeDrag || e.pointerId !== resizeDrag.id) return;
+      applyTocWidth(resizeDrag.startW + (e.clientX - resizeDrag.startX), false);
+    });
+    function finishResize(e) {
+      if (!resizeDrag || (e && e.pointerId !== resizeDrag.id)) return;
+      var finalW = sidebar.getBoundingClientRect().width;
+      resizeDrag = null;
+      document.body.classList.remove('toc-resizing');
+      applyTocWidth(finalW, true);
+    }
+    tocResizeHandle.addEventListener('pointerup', finishResize);
+    tocResizeHandle.addEventListener('pointercancel', finishResize);
+    tocResizeHandle.addEventListener('dblclick', function (e) {
+      e.preventDefault();
+      resetTocWidth();
+    });
+    tocResizeHandle.addEventListener('keydown', function (e) {
+      if (isSmall()) return;
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+        e.preventDefault();
+        var cur = sidebar.getBoundingClientRect().width;
+        applyTocWidth(cur + (e.key === 'ArrowRight' ? 16 : -16), true);
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        resetTocWidth();
+      }
+    });
+    window.addEventListener('resize', function () {
+      if (isSmall()) return;
+      var cur = document.documentElement.style.getPropertyValue('--toc-width');
+      if (cur) applyTocWidth(parseFloat(cur), false);
     });
   }
 
@@ -187,6 +332,7 @@
     try { sessionStorage.setItem(railPrefKey, on ? '1' : '0'); } catch (_) {}
     if (on && isSmall()) document.body.classList.remove('toc-open-mobile');
     if (!on && rail.contains(document.activeElement)) railToggle.focus();
+    syncDesktopLayout();
   }
   app.showRail = showRail;
 
@@ -198,6 +344,7 @@
       if (!rightIsland) return;
       if (isSmall()) {
         document.documentElement.style.removeProperty('--rail-width');
+        syncDesktopLayout();
         return;
       }
       var islandW = Math.round(rightIsland.getBoundingClientRect().width);
@@ -206,6 +353,7 @@
       if (matched > 0) {
         document.documentElement.style.setProperty('--rail-width', matched + 'px');
       }
+      syncDesktopLayout();
     }
     syncRailWidth();
     if (rightIsland && typeof ResizeObserver !== 'undefined') {
@@ -254,8 +402,10 @@
     if (persist) {
       try { localStorage.setItem(readingKey, String(on)); } catch (_) {}
     }
+    syncDesktopLayout();
     document.dispatchEvent(new Event('preview:mode'));
   }
+  syncDesktopLayout();
   if (readingBtn) {
     try { setReading(localStorage.getItem(readingKey) === 'true', false); } catch (_) {}
     readingBtn.addEventListener('click', function () {
