@@ -1,5 +1,5 @@
 {
-  "name": "markvu",
+  "name": "markink",
   "version": "0.0.1",
   "description": "Offline-first interactive visual reading & human-AI review canvas for Markdown, Vue 3, SVG, HTML, KaTeX, Mermaid, and Chart.js",
   "author": "iluluyu",
@@ -7,14 +7,14 @@
   "type": "module",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/iluluyu/markvu.git"
+    "url": "git+https://github.com/iluluyu/markink.git"
   },
-  "homepage": "https://github.com/iluluyu/markvu#readme",
+  "homepage": "https://github.com/iluluyu/markink#readme",
   "bugs": {
-    "url": "https://github.com/iluluyu/markvu/issues"
+    "url": "https://github.com/iluluyu/markink/issues"
   },
   "keywords": [
-    "markvu",
+    "markink",
     "markdown",
     "preview",
     "vue",
@@ -27,7 +27,7 @@
     "cli"
   ],
   "bin": {
-    "markvu": "bin/markvu.mjs"
+    "markink": "bin/markink.mjs"
   },
   "exports": {
     ".": "./src/index.mjs",
@@ -45,7 +45,7 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "dev": "node bin/markvu.mjs",
+    "dev": "node bin/markink.mjs",
     "test": "node --test test/*.test.mjs",
     "test:browser": "node test/browser-canvas.mjs && node test/browser-islands.mjs && node test/browser-review.mjs && node test/browser-theme.mjs",
     "prepublishOnly": "npm test"

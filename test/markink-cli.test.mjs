@@ -10,7 +10,7 @@ import { exportStandaloneHtml, renderFileToHtml, startPreviewServer } from "../s
 import { ASSET_PATHS } from "../src/template.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const bin = resolve(root, "bin/markvu.mjs");
+const bin = resolve(root, "bin/markink.mjs");
 
 function runBin(...args) {
   return execFileSync(process.execPath, [bin, ...args], { encoding: "utf8" });
@@ -23,7 +23,7 @@ test("resolved offline vendor ASSET_PATHS all exist on disk", () => {
 });
 
 test("cached Markdown rechecks missing assets and custom private directories", async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), "markvu-cache-"));
+  const dir = await mkdtemp(join(tmpdir(), "markink-cache-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const md = join(dir, "doc.md");
   const asset = join(dir, "assets", "pic.png");
@@ -41,21 +41,21 @@ test("cached Markdown rechecks missing assets and custom private directories", a
   assert.equal(await readFile(md, "utf8"), "![pic](assets/pic.png)");
 });
 
-test("markvu CLI supports --version, build subcommand, and --theme dark", async () => {
+test("markink CLI supports --version, build subcommand, and --theme dark", async () => {
   const version = runBin("--version").trim();
   assert.match(version, /^\d+\.\d+\.\d+/);
 
-  const dir = await mkdtemp(join(tmpdir(), "markvu-cli-"));
+  const dir = await mkdtemp(join(tmpdir(), "markink-cli-"));
   try {
     const md = join(dir, "doc.md");
     const out = join(dir, "out.html");
-    await writeFile(md, "# MarkVu Dark Canvas\n\n```js\nconst x = 42;\n```\n\n$$E = mc^2$$\n", "utf8");
+    await writeFile(md, "# MarkInk Dark Canvas\n\n```js\nconst x = 42;\n```\n\n$$E = mc^2$$\n", "utf8");
 
     const buildOut = JSON.parse(runBin("build", md, "-o", out, "--theme", "dark"));
     assert.equal(buildOut.out, out);
 
     const html = await readFile(out, "utf8");
-    assert.match(html, /markvu-theme/);
+    assert.match(html, /markink-theme/);
     assert.match(html, /defaultTheme":"dark"/);
     assert.match(html, /html\[data-theme="dark"\]/);
     assert.match(html, /id="theme-toggle-btn"/);
@@ -66,8 +66,8 @@ test("markvu CLI supports --version, build subcommand, and --theme dark", async 
   }
 });
 
-test("markvu server serves gzipped HTML, cached ETag assets (304), dual hljs CSS, and incremental renders", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "markvu-perf-"));
+test("markink server serves gzipped HTML, cached ETag assets (304), dual hljs CSS, and incremental renders", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "markink-perf-"));
   try {
     await writeFile(join(dir, "a.md"), "# Page A\n\nLink to [[b]] and $a^2 + b^2 = c^2$.\n", "utf8");
     await writeFile(join(dir, "b.md"), "# Page B\n\n```ts\nexport const ok: boolean = true;\n```\n", "utf8");
@@ -102,7 +102,7 @@ test("markvu server serves gzipped HTML, cached ETag assets (304), dual hljs CSS
 
       const themeJs = await fetch(`${server.url}/_preview-assets/client/theme.js`);
       assert.equal(themeJs.status, 200);
-      assert.match(await themeJs.text(), /markvu:theme/);
+      assert.match(await themeJs.text(), /markink:theme/);
 
       await writeFile(join(dir, "a.md"), "# Page A Updated\n\nStill links [[b]].\n", "utf8");
       let updated = "";
@@ -122,8 +122,8 @@ test("markvu server serves gzipped HTML, cached ETag assets (304), dual hljs CSS
   }
 });
 
-test("markvu review subcommands work end-to-end", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "markvu-review-subcmd-"));
+test("markink review subcommands work end-to-end", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "markink-review-subcmd-"));
   try {
     const md = join(dir, "note.md");
     await writeFile(md, "# Review Doc\n\nParagraph to annotate.\n", "utf8");

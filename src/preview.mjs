@@ -896,7 +896,7 @@ function parseArgs(rawArgv) {
   }
   if (reviewAction === "reply" && !args.reply) {
     if (args.files.length < 3) {
-      throw new Error("Expected: markvu review reply <inputs...> <annotation-id> <text>.");
+      throw new Error("Expected: markink review reply <inputs...> <annotation-id> <text>.");
     }
     const message = args.files.pop();
     const id = args.files.pop();
@@ -906,9 +906,9 @@ function parseArgs(rawArgv) {
 
   if (subcommand === "build" && !args.out && args.files.length) {
     const first = resolve(args.files[0]);
-    const stem = basename(first, extname(first)) || "markvu-export";
+    const stem = basename(first, extname(first)) || "markink-export";
     args.out = resolve(process.cwd(), `${stem}.html`);
-    if (args.out === first) args.out = resolve(process.cwd(), `${stem}.markvu.html`);
+    if (args.out === first) args.out = resolve(process.cwd(), `${stem}.markink.html`);
   }
 
   return args;
@@ -938,14 +938,14 @@ async function spawnDetached(args) {
   return info;
 }
 
-const HELP_TEXT = `MarkVu — Offline-first interactive visual canvas for Markdown, Vue 3, SVG, HTML & reviews
+const HELP_TEXT = `MarkInk — Offline-first interactive visual canvas for Markdown, Vue 3, SVG, HTML & reviews
 
 Usage:
-  markvu [dev] <file.md | file.html | image | dir>... [options]
-  markvu build <inputs...> [-o <output.html>] [--root <dir>] [--theme auto|light|dark]
-  markvu review list [dir]
-  markvu review annotations <inputs...> [--brief] [--status open|replied] [--since <ISO>]
-  markvu review reply <inputs...> <annotation-id> <text>
+  markink [dev] <file.md | file.html | image | dir>... [options]
+  markink build <inputs...> [-o <output.html>] [--root <dir>] [--theme auto|light|dark]
+  markink review list [dir]
+  markink review annotations <inputs...> [--brief] [--status open|replied] [--since <ISO>]
+  markink review reply <inputs...> <annotation-id> <text>
 
 Options:
   -p, --port <n>            Server port (default: 4321, auto-picks free port if occupied)
@@ -956,10 +956,10 @@ Options:
       --root <dir>          Explicit root directory for relative links and assets
       --theme <mode>        Default theme: auto (default), light, or dark
       --annotations-dir <d> Custom directory for review state (default: designs/rev)
-      --list                Shortcut for: markvu review list [dir]
-      --annotations         Shortcut for: markvu review annotations
-      --reply <id> <text>   Shortcut for: markvu review reply
-  -v, --version             Print MarkVu version
+      --list                Shortcut for: markink review list [dir]
+      --annotations         Shortcut for: markink review annotations
+      --reply <id> <text>   Shortcut for: markink review reply
+  -v, --version             Print MarkInk version
   -h, --help                Show this help message`;
 
 export async function runCli(argv = process.argv.slice(2)) {
@@ -967,7 +967,7 @@ export async function runCli(argv = process.argv.slice(2)) {
   try {
     args = parseArgs(argv);
   } catch (err) {
-    console.error(`markvu: ${err.message} See --help.`);
+    console.error(`markink: ${err.message} See --help.`);
     process.exitCode = 1;
     return;
   }
@@ -983,7 +983,7 @@ export async function runCli(argv = process.argv.slice(2)) {
 
   if (args.list) {
     if (args.files.length > 1) {
-      console.error("markvu: Pass at most one directory with --list.");
+      console.error("markink: Pass at most one directory with --list.");
       process.exitCode = 1;
       return;
     }
@@ -1015,7 +1015,7 @@ export async function runCli(argv = process.argv.slice(2)) {
 
   if (args.detach) {
     const info = await spawnDetached(args);
-    for (const warning of info.warnings || []) console.error("markvu: 离线导出警告：" + warning);
+    for (const warning of info.warnings || []) console.error("markink: 离线导出警告：" + warning);
     if (args.open && info.url) openBrowser(info.url);
     console.log(JSON.stringify(info));
     return;
@@ -1029,7 +1029,7 @@ export async function runCli(argv = process.argv.slice(2)) {
       theme: args.theme,
       warnings,
     });
-    for (const warning of warnings) console.error("markvu: 离线导出警告：" + warning);
+    for (const warning of warnings) console.error("markink: 离线导出警告：" + warning);
     if (!args.serve) {
       console.log(JSON.stringify(warnings.length ? { out, warnings } : { out }));
     }
@@ -1052,6 +1052,6 @@ export async function runCli(argv = process.argv.slice(2)) {
 
 if (import.meta.main) runCli(process.argv.slice(2)).catch((err) => {
   if (process.send) process.send({ error: err.message });
-  else console.error("markvu:", err.message);
+  else console.error("markink:", err.message);
   process.exitCode = 1;
 });

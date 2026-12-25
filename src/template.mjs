@@ -315,7 +315,7 @@ export async function buildHtmlDocument(input, opts = {}) {
     : "";
 
   const canvasCss = await getCanvasCss();
-  const themeBootScript = `<script>(function(){var d=${safeJson(defaultTheme)},k="markvu-theme",p=d;try{var s=localStorage.getItem(k);if(s==="auto"||s==="light"||s==="dark")p=s;}catch(_){}var dark=p==="dark"||(p==="auto"&&window.matchMedia&&matchMedia("(prefers-color-scheme:dark)").matches);var r=document.documentElement;r.dataset.themePref=p;r.dataset.theme=dark?"dark":"light";})();</script>`;
+  const themeBootScript = `<script>(function(){var d=${safeJson(defaultTheme)},k="markink-theme",p=d;try{var s=localStorage.getItem(k);if(s==="auto"||s==="light"||s==="dark")p=s;}catch(_){}var dark=p==="dark"||(p==="auto"&&window.matchMedia&&matchMedia("(prefers-color-scheme:dark)").matches);var r=document.documentElement;r.dataset.themePref=p;r.dataset.theme=dark?"dark":"light";})();</script>`;
 
   return `<!doctype html>
 <html lang="zh-CN">

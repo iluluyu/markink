@@ -1,12 +1,12 @@
-# MarkVu
+# MarkInk
 
-[![npm version](https://img.shields.io/npm/v/markvu.svg)](https://www.npmjs.com/package/markvu)
-[![node](https://img.shields.io/node/v/markvu.svg)](https://nodejs.org/)
-[![license](https://img.shields.io/npm/l/markvu.svg)](LICENSE)
+[![npm version](https://img.shields.io/npm/v/markink.svg)](https://www.npmjs.com/package/markink)
+[![node](https://img.shields.io/node/v/markink.svg)](https://nodejs.org/)
+[![license](https://img.shields.io/npm/l/markink.svg)](LICENSE)
 
 Offline-first interactive visual reading & human-AI review canvas for **Markdown, Vue 3, SVG, HTML, KaTeX, Mermaid, and Chart.js** — with calm Apple-minimal light & dark modes.
 
-Think of MarkVu as **Slidev for deep technical reading, visual explainers, and human-agent annotation workflows**: turn dense research reports, architecture specs, and linked notes into clear, fast, calm interactive documents.
+Think of MarkInk as **Slidev for deep technical reading, visual explainers, and human-agent annotation workflows**: turn dense research reports, architecture specs, and linked notes into clear, fast, calm interactive documents.
 
 ## Highlights
 
@@ -15,7 +15,7 @@ Think of MarkVu as **Slidev for deep technical reading, visual explainers, and h
 - **Interactive Vue 3 / MDX without CDN**: offline `@vue/compiler-sfc` support for isolated ```` ```vue ```` islands and document-wide `<script setup>` reactive prose + `<katex-math :tex="..." />`.
 - **Rich technical primitives**: build-time KaTeX math, booktabs three-line tables, callouts (`[!SUMMARY]`, `[!TIP]`, `[!NOTE]`, `[!WARNING]`, ...), progressive `<details>`, inline SVGs, sandboxed `![[demo.html]]` embeds, Mermaid, Chart.js, and bi-directional `[[wiki-links]]` with hover peek cards & backlinks.
 - **Human-AI review & restrained editing**: text-quote annotations, caret insertion notes, Pencil/Pen/Eraser ink strokes, Git-backed review history (`designs/rev/history.git`), Agent CLI handoff, smart Markdown copy, and split-screen source editing with optimistic revision locking.
-- **Fast local engine**: per-file content-hash incremental render cache, KaTeX & Vue compilation caches, parallel directory scanning, memory-cached gzipped assets with `ETag` (`304`), and single-file offline HTML export (`markvu build`).
+- **Fast local engine**: per-file content-hash incremental render cache, KaTeX & Vue compilation caches, parallel directory scanning, memory-cached gzipped assets with `ETag` (`304`), and single-file offline HTML export (`markink build`).
 
 ## Installation
 
@@ -23,16 +23,16 @@ Requires **Node.js 22.18+** (Git is required for persistent review history).
 
 ```bash
 # Install globally from npm
-npm install -g markvu
+npm install -g markink
 
 # Or run directly without installing
-npx -y markvu notes/ --open
+npx -y markink notes/ --open
 ```
 
 For local development from source:
 
 ```bash
-git clone https://github.com/iluluyu/markvu.git && cd markvu
+git clone https://github.com/iluluyu/markink.git && cd markink
 npm ci && npm link
 ```
 
@@ -40,30 +40,30 @@ npm ci && npm link
 
 ```bash
 # Live preview (file, directory, HTML page, or image gallery)
-markvu examples/research-report.md
-markvu examples/study-notes/ --open
-markvu examples/interactive-explainer.md --theme dark
+markink examples/research-report.md
+markink examples/study-notes/ --open
+markink examples/interactive-explainer.md --theme dark
 
 # Detached preview (prints JSON { url, pid, files, root, annotationsDir })
-markvu notes/ --detach
+markink notes/ --detach
 
 # Standalone offline single-file HTML export
-markvu build examples/research-report.md -o dist/report.html
+markink build examples/research-report.md -o dist/report.html
 
 # Human-AI annotation handoff
-markvu review list
-markvu review annotations notes/ --brief --status open
-markvu review reply notes/ <annotation-id> "Updated section 2 with the derivation."
+markink review list
+markink review annotations notes/ --brief --status open
+markink review reply notes/ <annotation-id> "Updated section 2 with the derivation."
 ```
 
 ## CLI Reference
 
 ```text
-markvu [dev] <file.md | file.html | image | dir>... [options]
-markvu build <inputs...> [-o <output.html>] [--root <dir>] [--theme auto|light|dark]
-markvu review list [dir]
-markvu review annotations <inputs...> [--brief] [--status open|replied] [--since <ISO>]
-markvu review reply <inputs...> <annotation-id> <text>
+markink [dev] <file.md | file.html | image | dir>... [options]
+markink build <inputs...> [-o <output.html>] [--root <dir>] [--theme auto|light|dark]
+markink review list [dir]
+markink review annotations <inputs...> [--brief] [--status open|replied] [--since <ISO>]
+markink review reply <inputs...> <annotation-id> <text>
 ```
 
 Common options:
@@ -90,7 +90,7 @@ Common options:
 
 ## Companion Tools
 
-- [**TeXV**](https://github.com/iluluyu/texv) (`npm install -g texv`): local-first LaTeX & PDF SyncTeX review canvas that shares `designs/rev/` history with MarkVu and supports mixed TeX + Markdown multi-paper tabs.
+- [**TeXV**](https://github.com/iluluyu/texv) (`npm install -g texv`): local-first LaTeX & PDF SyncTeX review canvas that shares `designs/rev/` history with MarkInk and supports mixed TeX + Markdown multi-paper tabs.
 - [**stylus**](https://github.com/iluluyu/stylus): Agent Skills collection including `markdown-preview` and `tex-preview` workflows.
 
 ## Testing
