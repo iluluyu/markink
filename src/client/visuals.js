@@ -1,0 +1,522 @@
+(function () {
+  var app = (window.__MDP__ = window.__MDP__ || {});
+  var activeVueApps = [];
+  var activeCharts = [];
+  var dynamicStyleNodes = [];
+  var scopeCounter = 0;
+  var renderGen = 0;
+  // Mermaid has global configuration and mutates its nodes asynchronously.
+  var mermaidQueue = Promise.resolve();
+
+  function disposeVisuals() {
+    renderGen++;
+    activeVueApps.forEach(function (vapp) { try { vapp.unmount(); } catch (_) {} });
+    activeVueApps = [];
+    activeCharts.forEach(function (ch) {
+      if (ch.canvas) delete ch.canvas._chartDone;
+      try { ch.destroy(); } catch (_) {}
+    });
+    activeCharts = [];
+    dynamicStyleNodes.forEach(function (n) { n.remove(); });
+    dynamicStyleNodes = [];
+  }
+
+  function buildVueSetupFn(compiled) {
+    var katexHelper = function (tex, display) {
+      if (typeof katex === 'undefined') return String(tex || '');
+      try {
+        return katex.renderToString(String(tex || ''), {
+          displayMode: Boolean(display),
+          throwOnError: false,
+          strict: false,
+          trust: true,
+        });
+      } catch (_) {
+        return '<span class="math-error">' + String(tex || '') + '</span>';
+      }
+    };
+    if (!compiled || !compiled.code) {
+      return function () { return { katexHtml: katexHelper, renderKatex: katexHelper }; };
+    }
+    var body =
+      'var ref=__v.ref,reactive=__v.reactive,computed=__v.computed,watch=__v.watch,watchEffect=__v.watchEffect,' +
+      'onMounted=__v.onMounted,onUnmounted=__v.onUnmounted,nextTick=__v.nextTick,toRef=__v.toRef,toRefs=__v.toRefs,' +
+      'shallowRef=__v.shallowRef,triggerRef=__v.triggerRef,markRaw=__v.markRaw,readonly=__v.readonly,unref=__v.unref,' +
+      'isRef=__v.isRef,defineComponent=__v.defineComponent,h=__v.h,provide=__v.provide,inject=__v.inject;' +
+      'var katexHtml=__k,renderKatex=__k;\n' +
+      '{\n' + compiled.code +
+      '\nreturn Object.assign({katexHtml:__k,renderKatex:__k},__mdComponent.setup(__props,__ctx));\n}';
+    var runner = new Function('__v', '__k', '__props', '__ctx', body);
+    return function (props, ctx) { return runner(window.Vue, katexHelper, props, ctx); };
+  }
+
+  function registerVueHelpers(vueApp) {
+    vueApp.component('KatexMath', {
+      props: { tex: { type: String, default: '' }, display: { type: Boolean, default: false } },
+      computed: {
+        rendered: function () {
+          if (typeof katex === 'undefined') return String(this.tex || '');
+          try {
+            return katex.renderToString(String(this.tex || ''), {
+              displayMode: this.display,
+              throwOnError: false,
+              strict: false,
+              trust: true,
+            });
+          } catch (_) {
+            return '<span class="math-error">' + String(this.tex || '') + '</span>';
+          }
+        },
+      },
+      mounted: function () {
+        if (this.display && this.$el) attachToolbarToBox(this.$el);
+      },
+      updated: function () {
+        if (this.display && this.$el) attachToolbarToBox(this.$el);
+      },
+      template:
+        '<span v-if="!display" class="math-inline" :data-tex="tex" data-math-display="false" v-html="rendered"></span>' +
+        '<div v-else class="math-display" data-visual="math" data-zoomable="true" :data-tex="tex" data-math-display="true">' +
+        '<div class="math-katex-body" v-html="rendered"></div>' +
+        '</div>',
+    });
+  }
+
+  function injectPageStyles(styles, selectorPrefix) {
+    if (!styles || !styles.length) return;
+    styles.forEach(function (item) {
+      if (!item || !item.css) return;
+      var style = document.createElement('style');
+      style.dataset.mdDynamicStyle = 'true';
+      style.textContent = item.scoped ? (selectorPrefix + ' {\n' + item.css + '\n}') : item.css;
+      document.head.appendChild(style);
+      dynamicStyleNodes.push(style);
+    });
+  }
+
+  function attachToolbarToBox(box) {
+    if (!box || box.querySelector(':scope > .visual-toolbar')) return;
+    var bar = document.createElement('div');
+    bar.className = 'visual-toolbar';
+    bar.setAttribute('aria-label', '视觉操作');
+
+    if (box.dataset.visual === 'math') {
+      var copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'visual-action-btn';
+      copyBtn.title = '复制 LaTeX';
+      copyBtn.setAttribute('aria-label', copyBtn.title);
+      copyBtn.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="5.5" y="5.5" width="8.5" height="8.5" rx="2"/><path d="M3.5 10.5h-.3A1.2 1.2 0 0 1 2 9.3V3.2A1.2 1.2 0 0 1 3.2 2h6.1a1.2 1.2 0 0 1 1.2 1.2v.3"/></svg>';
+      copyBtn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        var tex = box.getAttribute('data-tex') || '';
+        if (!tex || !app.copyText) return;
+        app.copyText('$$\n' + tex + '\n$$').then(function () {
+          copyBtn.classList.add('copied');
+          copyBtn.title = '已复制';
+          setTimeout(function () { copyBtn.classList.remove('copied'); copyBtn.title = '复制 LaTeX'; }, 1400);
+        });
+      });
+      bar.appendChild(copyBtn);
+    }
+
+    var zoomBtn = document.createElement('button');
+    zoomBtn.type = 'button';
+    zoomBtn.className = 'visual-action-btn visual-zoom-btn';
+    zoomBtn.title = '放大';
+    zoomBtn.setAttribute('aria-label', '放大');
+    zoomBtn.innerHTML =
+      '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9 7M2.5 13.5 7 9"/></svg>';
+    zoomBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      if (app.openLightbox) app.openLightbox(box);
+    });
+    bar.appendChild(zoomBtn);
+    box.appendChild(bar);
+  }
+
+  function attachVisualToolbars(root) {
+    // Auto-enhance standalone inline SVGs (>= 96px) and bare images inside md-content
+    root.querySelectorAll('svg').forEach(function (svg) {
+      if (svg.closest('.katex, .callout-title, .review-ink-layer, .visual-toolbar, .figure-block, .fig-card, .icon-btn, button, a')) return;
+      var rect = svg.getBoundingClientRect();
+      if (rect.width >= 96 || rect.height >= 96 || Number(svg.getAttribute('width')) >= 96) {
+        if (!svg.parentElement.hasAttribute('data-zoomable')) {
+          var wrap = document.createElement('div');
+          wrap.className = 'figure-block visual-block svg-wrap';
+          wrap.dataset.visual = 'svg';
+          wrap.dataset.zoomable = 'true';
+          svg.parentNode.insertBefore(wrap, svg);
+          wrap.appendChild(svg);
+        }
+      }
+    });
+    root.querySelectorAll('p > img').forEach(function (img) {
+      var p = img.parentElement;
+      if (!p || p.children.length !== 1 || p.textContent.trim()) return;
+      p.dataset.visual = 'image';
+      p.dataset.zoomable = 'true';
+      p.style.position = 'relative';
+    });
+    root.querySelectorAll('.html-page-stage').forEach(function (stage) {
+      stage.dataset.visual = 'widget';
+      stage.dataset.zoomable = 'true';
+      stage.style.position = 'relative';
+    });
+
+    root.querySelectorAll('[data-zoomable="true"]').forEach(attachToolbarToBox);
+  }
+
+  // Re-measure against the original viewBox, never against our previously padded bounds.
+  var originalBounds = new WeakMap();
+  function unclipMermaidSvg(svg) {
+    try {
+      var bbox = svg.getBBox();
+      if (!bbox || bbox.width <= 0 || bbox.height <= 0) return;
+      var minX = bbox.x;
+      var minY = bbox.y;
+      var maxX = bbox.x + bbox.width;
+      var maxY = bbox.y + bbox.height;
+      if (!originalBounds.has(svg)) {
+        var base = svg.viewBox && svg.viewBox.baseVal;
+        originalBounds.set(svg, base && { x: base.x, y: base.y, width: base.width, height: base.height });
+      }
+      var vb = originalBounds.get(svg);
+      if (vb && vb.width > 0 && vb.height > 0) {
+        minX = Math.min(minX, vb.x);
+        minY = Math.min(minY, vb.y);
+        maxX = Math.max(maxX, vb.x + vb.width);
+        maxY = Math.max(maxY, vb.y + vb.height);
+      }
+      var pad = 18;
+      var vx = Math.floor(minX - pad);
+      var vy = Math.floor(minY - pad);
+      var vw = Math.ceil(maxX - minX + pad * 2);
+      var vh = Math.ceil(maxY - minY + pad * 2);
+      svg.setAttribute('viewBox', vx + ' ' + vy + ' ' + vw + ' ' + vh);
+      svg.removeAttribute('height');
+      svg.style.width = Math.min(vw, 960) + 'px';
+      svg.style.maxWidth = '100%';
+      svg.style.height = 'auto';
+      svg.style.overflow = 'visible';
+    } catch (_) {}
+  }
+
+  function requestIframeMeasurements(root) {
+    var theme = app.getTheme ? app.getTheme() : (document.documentElement.dataset.theme || 'light');
+    root.querySelectorAll('iframe.html-embed-frame').forEach(function (iframe) {
+      if (iframe.contentWindow) {
+        try {
+          iframe.contentWindow.postMessage({ type: 'md-preview-measure' }, '*');
+          iframe.contentWindow.postMessage({ type: 'markv-theme', theme: theme }, '*');
+        } catch (_) {}
+      }
+      if (!iframe._measureLoadBound) {
+        iframe._measureLoadBound = true;
+        iframe.addEventListener('load', function () {
+          var currentTheme = app.getTheme ? app.getTheme() : (document.documentElement.dataset.theme || 'light');
+          try {
+            if (iframe.contentWindow) {
+              iframe.contentWindow.postMessage({ type: 'md-preview-measure' }, '*');
+              iframe.contentWindow.postMessage({ type: 'markv-theme', theme: currentTheme }, '*');
+            }
+          } catch (_) {}
+        });
+      }
+    });
+  }
+
+  // Sandboxed iframe intrinsic height bridge (opaque origin: never touches contentDocument!)
+  window.addEventListener('message', function (e) {
+    if (!e.data) return;
+    var hover = e.data.type === 'md-preview-hover' && typeof e.data.on === 'boolean';
+    if (!hover && (e.data.type !== 'md-preview-resize' || !Number.isFinite(e.data.height) ||
+        e.data.height <= 0 || e.data.height > 100000)) return;
+    document.querySelectorAll('iframe.html-embed-frame').forEach(function (iframe) {
+      if (iframe.contentWindow !== e.source) return;
+      if (hover) {
+        iframe.parentElement.classList.toggle('frame-hover', e.data.on);
+        return;
+      }
+      var targetH = Math.max(120, Math.ceil(e.data.height));
+      var currentH = parseFloat(iframe.style.height) || iframe.getBoundingClientRect().height || 0;
+      if (Math.abs(targetH - currentH) >= 2) {
+        iframe.style.height = targetH + 'px';
+        if (app.syncCanvasStage) app.syncCanvasStage();
+        document.dispatchEvent(new Event('preview:geometry'));
+      }
+    });
+  });
+
+  // Re-measure Mermaid / iframes / canvas stage when hidden <details> panels open
+  document.querySelector('.paper').addEventListener('toggle', function (e) {
+    var details = e.target;
+    if (!details || details.tagName !== 'DETAILS' || !details.open) return;
+    details.querySelectorAll('.mermaid svg').forEach(unclipMermaidSvg);
+    requestIframeMeasurements(details);
+    if (app.syncCanvasStage) app.syncCanvasStage();
+    document.dispatchEvent(new Event('preview:visuals'));
+  }, true);
+
+  function renderVisuals(scope, runInlineScripts) {
+    var root = scope || document.getElementById('md-content') || document;
+    var pageMeta = app.getCurrentPageMeta ? app.getCurrentPageMeta() : null;
+    var myGen = ++renderGen;
+
+    if (pageMeta && pageMeta.pageStyles) {
+      injectPageStyles(pageMeta.pageStyles, '.paper .md-content');
+    }
+
+    // 1. Mount document-level Vue / MDX app ONLY when hasDocumentVue is true
+    if (pageMeta && pageMeta.hasDocumentVue && typeof window.Vue !== 'undefined') {
+      try {
+        var mdRoot = document.getElementById('md-content');
+        if (mdRoot) {
+          var vapp = window.Vue.createApp({ setup: buildVueSetupFn(pageMeta.vueSetup) });
+          registerVueHelpers(vapp);
+          // Preserve html-live DOM nodes (including listeners) across Vue mount without double-executing scripts
+          var fragments = new Map();
+          mdRoot.querySelectorAll('.html-live-widget').forEach(function (box, i) {
+            box.dataset.liveSlot = String(i);
+            fragments.set(String(i), Array.from(box.childNodes));
+            box.replaceChildren();
+          });
+          var staticHtml = mdRoot.innerHTML;
+          try {
+            vapp.mount(mdRoot);
+          } catch (err) {
+            mdRoot.innerHTML = staticHtml;
+            throw err;
+          } finally {
+            mdRoot.querySelectorAll('.html-live-widget[data-live-slot]').forEach(function (box) {
+              var saved = fragments.get(box.dataset.liveSlot);
+              if (saved) box.replaceChildren.apply(box, saved);
+            });
+          }
+          activeVueApps.push(vapp);
+        }
+      } catch (err) {
+        var errBox = document.createElement('div');
+        errBox.className = 'widget-error';
+        errBox.textContent = 'Vue 渲染错误：' + err.message;
+        root.prepend(errBox);
+      }
+    }
+
+    // 2. Mount isolated ```vue SFC islands (never touches surrounding Markdown prose)
+    if (typeof window.Vue !== 'undefined') {
+      root.querySelectorAll('.vue-island[data-vue-island]').forEach(function (island) {
+        var mountEl = island.querySelector('.vue-island-mount');
+        if (!mountEl) return;
+        try {
+          var cfg = JSON.parse(island.getAttribute('data-vue-island'));
+          var tplEl = island.querySelector('template.vue-island-tpl');
+          var templateHtml = cfg.template != null ? cfg.template : (tplEl ? tplEl.innerHTML : '');
+          var scopeId = 'vue-s-' + (++scopeCounter);
+          island.setAttribute('data-vue-scope', scopeId);
+          if (cfg.styles && cfg.styles.length) {
+            injectPageStyles(cfg.styles, '[data-vue-scope="' + scopeId + '"]');
+          }
+          var islandApp = window.Vue.createApp({
+            render: cfg.render ? new Function('Vue', cfg.render)(window.Vue) : undefined,
+            template: cfg.render ? undefined : templateHtml,
+            setup: buildVueSetupFn(cfg),
+          });
+          registerVueHelpers(islandApp);
+          islandApp.mount(mountEl);
+          activeVueApps.push(islandApp);
+        } catch (err) {
+          mountEl.innerHTML = '<div class="widget-error">Vue 组件错误：' + String(err.message).replace(/</g, '&lt;') + '</div>';
+        }
+      });
+    }
+
+    // 3. Execute inline scripts ONLY on dynamic standalone page swap (initial HTML load already ran them once!)
+    if (runInlineScripts) {
+      root.querySelectorAll('script:not([type="application/json"])').forEach(function (oldScript) {
+        if (oldScript._mdExecuted) return;
+        var s = document.createElement('script');
+        Array.from(oldScript.attributes).forEach(function (attr) { s.setAttribute(attr.name, attr.value); });
+        s.textContent = oldScript.textContent;
+        s._mdExecuted = true;
+        oldScript.replaceWith(s);
+      });
+    }
+
+    // 4. Request intrinsic height measurement on sandboxed HTML iframes
+    requestIframeMeasurements(root);
+
+    // 5. Chart.js (tracked in activeCharts for clean disposal & live dark-mode sync!)
+    function getThemeColors() {
+      var cs = getComputedStyle(document.documentElement);
+      var dark = document.documentElement.dataset.theme === 'dark';
+      return {
+        dark: dark,
+        text: (cs.getPropertyValue('--text-muted') || '').trim() || (dark ? '#a1a1aa' : '#515154'),
+        grid: (cs.getPropertyValue('--border-light') || '').trim() || (dark ? 'rgba(255,255,255,0.09)' : 'rgba(20,20,19,0.085)'),
+      };
+    }
+
+    function applyChartTheme(chart, colors) {
+      if (!chart || !chart.options) return;
+      var authored = chart._markvAuthoredOptions || {};
+      if (authored.color == null) chart.options.color = colors.text;
+      if (chart.options.scales) {
+        Object.keys(chart.options.scales).forEach(function (k) {
+          var s = chart.options.scales[k];
+          if (!s) return;
+          var original = (authored.scales && authored.scales[k]) || {};
+          if (!original.ticks || original.ticks.color == null) s.ticks.color = colors.text;
+          if (!original.grid || original.grid.color == null) s.grid.color = colors.grid;
+          if (s.title && (!original.title || original.title.color == null)) s.title.color = colors.text;
+        });
+      }
+      var labels = authored.plugins && authored.plugins.legend && authored.plugins.legend.labels;
+      if (chart.options.plugins && chart.options.plugins.legend && chart.options.plugins.legend.labels &&
+          (!labels || labels.color == null)) {
+        chart.options.plugins.legend.labels.color = colors.text;
+      }
+    }
+
+    if (typeof Chart !== 'undefined') {
+      var colors = getThemeColors();
+      Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+      Chart.defaults.color = colors.text;
+      Chart.defaults.borderColor = colors.grid;
+      root.querySelectorAll('canvas.md-chart').forEach(function (canvas) {
+        if (canvas._chartDone) return;
+        canvas._chartDone = true;
+        try {
+          var cfg = JSON.parse(canvas.getAttribute('data-chart'));
+          // Keep a snapshot before Chart.js resolves and mutates option objects.
+          var authoredOptions = JSON.parse(JSON.stringify(cfg.options || {}));
+          var chartInst = new Chart(canvas.getContext('2d'), cfg);
+          chartInst._markvAuthoredOptions = authoredOptions;
+          applyChartTheme(chartInst, colors);
+          chartInst.update('none');
+          activeCharts.push(chartInst);
+        } catch (err) {
+          var box = document.createElement('div');
+          box.className = 'chart-error';
+          box.textContent = 'Chart error: ' + err.message;
+          canvas.replaceWith(box);
+        }
+      });
+    }
+
+    attachVisualToolbars(root);
+    if (app.syncCanvasStage) app.syncCanvasStage();
+
+    // 6. Mermaid after fonts ready, with light/dark theme variables and generation guard
+    var renderMermaidNodes = function (nodes) {
+      if (typeof mermaid === 'undefined' || !nodes.length) return Promise.resolve();
+      var job = mermaidQueue.then(function () {
+      if (myGen !== renderGen) return;
+      nodes = nodes.filter(function (node) { return node.isConnected; });
+      if (!nodes.length) return;
+      var isDark = document.documentElement.dataset.theme === 'dark';
+      nodes.forEach(function (node) {
+        if (!node.dataset.mermaidSrc) {
+          node.dataset.mermaidSrc = node.textContent || '';
+        } else {
+          node.removeAttribute('data-processed');
+          node.textContent = node.dataset.mermaidSrc;
+        }
+      });
+      mermaid.initialize({
+        startOnLoad: false,
+        theme: 'base',
+        securityLevel: 'loose',
+        fontFamily: getComputedStyle(document.body).fontFamily,
+        flowchart: { htmlLabels: true, useMaxWidth: false, padding: 18, nodeSpacing: 46, rankSpacing: 52, curve: 'basis' },
+        sequence: { useMaxWidth: false, boxMargin: 12, messageMargin: 36 },
+        gantt: { useMaxWidth: false },
+        themeVariables: isDark ? {
+          darkMode: true,
+          background: '#1c1c1f',
+          primaryColor: '#233146',
+          primaryBorderColor: '#409cff',
+          primaryTextColor: '#ebebf0',
+          secondaryColor: '#27272c',
+          secondaryBorderColor: '#52525b',
+          secondaryTextColor: '#ebebf0',
+          tertiaryColor: '#2e271f',
+          tertiaryBorderColor: '#d97706',
+          tertiaryTextColor: '#ebebf0',
+          lineColor: '#8e8e98',
+          textColor: '#ebebf0',
+          clusterBkg: '#222226',
+          clusterBorder: '#3f3f46',
+          edgeLabelBackground: '#1c1c1f',
+          fontSize: '14px',
+        } : {
+          darkMode: false,
+          background: '#ffffff',
+          primaryColor: '#eef5ff',
+          primaryBorderColor: '#0071e3',
+          primaryTextColor: '#1d1d1f',
+          secondaryColor: '#f5f5f7',
+          secondaryBorderColor: '#a1a1a6',
+          tertiaryColor: '#fff6ec',
+          lineColor: '#6e6e73',
+          textColor: '#1d1d1f',
+          fontSize: '14px',
+        },
+      });
+      return mermaid.run({ nodes: nodes }).then(function () {
+        if (myGen !== renderGen) return;
+        root.querySelectorAll('.mermaid svg').forEach(unclipMermaidSvg);
+      });
+      });
+      mermaidQueue = job.catch(function (err) {
+        console.error('Mermaid render failed:', err);
+      });
+      return mermaidQueue;
+    };
+
+    var renderMermaid = function () {
+      if (myGen !== renderGen || typeof mermaid === 'undefined') return Promise.resolve();
+      var nodes = Array.from(root.querySelectorAll('.mermaid'));
+      if (!nodes.length) return Promise.resolve();
+      return renderMermaidNodes(nodes);
+    };
+
+    app._rethemeVisuals = function () {
+      if (typeof Chart !== 'undefined') {
+        var c = getThemeColors();
+        Chart.defaults.color = c.text;
+        Chart.defaults.borderColor = c.grid;
+        activeCharts.forEach(function (ch) {
+          applyChartTheme(ch, c);
+          try { ch.update('none'); } catch (_) {}
+        });
+      }
+      var nodes = Array.from(root.querySelectorAll('.mermaid[data-mermaid-src]'));
+      if (nodes.length) {
+        renderMermaidNodes(nodes).then(function () {
+          attachVisualToolbars(root);
+          if (app.syncCanvasStage) app.syncCanvasStage();
+          document.dispatchEvent(new Event('preview:geometry'));
+        });
+      }
+    };
+
+    var fontsReady = (document.fonts && document.fonts.ready) ? document.fonts.ready : Promise.resolve();
+    return fontsReady.then(renderMermaid).then(function () {
+      if (myGen !== renderGen) return;
+      attachVisualToolbars(root);
+      if (app.syncCanvasStage) app.syncCanvasStage();
+      document.dispatchEvent(new Event('preview:visuals'));
+      document.dispatchEvent(new Event('preview:geometry'));
+    });
+  }
+
+  document.addEventListener('markv:theme', function () {
+    if (app._rethemeVisuals) app._rethemeVisuals();
+  });
+
+  app.disposeVisuals = disposeVisuals;
+  app.renderVisuals = renderVisuals;
+  app.attachToolbarToBox = attachToolbarToBox;
+})();

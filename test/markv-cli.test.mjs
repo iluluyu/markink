@@ -1,0 +1,168 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { exportStandaloneHtml, renderFileToHtml, startPreviewServer } from "../src/preview.mjs";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+const bin = resolve(root, "bin/markv.mjs");
+
+function runBin(...args) {
+  return execFileSync(process.execPath, [bin, ...args], { encoding: "utf8" });
+}
+
+test("cached Markdown rechecks missing assets and custom private directories", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "markv-cache-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const md = join(dir, "doc.md");
+  const asset = join(dir, "assets", "pic.png");
+  await writeFile(md, "![pic](assets/pic.png)");
+  const render = options => renderFileToHtml([md], { standalone: true, ...options });
+  const warnings = [];
+  await render({ warnings });
+  assert.ok(warnings.length);
+  await mkdir(join(dir, "assets"));
+  const data = Buffer.from("unique image fixture");
+  await writeFile(asset, data);
+  assert.ok((await render()).includes(data.toString("base64")));
+  assert.ok(!(await render({ annotationsDir: join(dir, "assets") })).includes(data.toString("base64")));
+  await assert.rejects(exportStandaloneHtml([md], md), /overwrite/);
+  assert.equal(await readFile(md, "utf8"), "![pic](assets/pic.png)");
+});
+
+test("markv CLI supports --version, build subcommand, and --theme dark", async () => {
+  const version = runBin("--version").trim();
+  assert.match(version, /^\d+\.\d+\.\d+/);
+
+  const dir = await mkdtemp(join(tmpdir(), "markv-cli-"));
+  try {
+    const md = join(dir, "doc.md");
+    const out = join(dir, "out.html");
+    await writeFile(md, "# MarkV Dark Canvas\n\n```js\nconst x = 42;\n```\n\n$$E = mc^2$$\n", "utf8");
+
+    const buildOut = JSON.parse(runBin("build", md, "-o", out, "--theme", "dark"));
+    assert.equal(buildOut.out, out);
+
+    const html = await readFile(out, "utf8");
+    assert.match(html, /markv-theme/);
+    assert.match(html, /defaultTheme":"dark"/);
+    assert.match(html, /html\[data-theme="dark"\]/);
+    assert.match(html, /id="theme-toggle-btn"/);
+    assert.match(html, /data-theme-choice="auto"/);
+    assert.match(html, /data-theme-choice="dark"/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("markv server serves gzipped HTML, cached ETag assets (304), dual hljs CSS, and incremental renders", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "markv-perf-"));
+  try {
+    await writeFile(join(dir, "a.md"), "# Page A\n\nLink to [[b]] and $a^2 + b^2 = c^2$.\n", "utf8");
+    await writeFile(join(dir, "b.md"), "# Page B\n\n```ts\nexport const ok: boolean = true;\n```\n", "utf8");
+
+    const server = await startPreviewServer([dir], { port: 0, theme: "dark" });
+    try {
+      // HTML response supports gzip and injects dark default theme
+      const htmlRes = await fetch(server.url, { headers: { "Accept-Encoding": "gzip" } });
+      assert.equal(htmlRes.status, 200);
+      const html = await htmlRes.text();
+      assert.match(html, /defaultTheme":"dark"/);
+      assert.match(html, /Page A/);
+
+      // Dual light+dark hljs CSS with ETag + 304 validation
+      const cssRes1 = await fetch(`${server.url}/_preview-assets/hljs.css`);
+      assert.equal(cssRes1.status, 200);
+      const etag = cssRes1.headers.get("etag");
+      assert.ok(etag, "expected ETag header on static asset");
+      const cssText = await cssRes1.text();
+      assert.match(cssText, /html\[data-theme="dark"\]/);
+
+      const cssRes2 = await fetch(`${server.url}/_preview-assets/hljs.css`, {
+        headers: { "If-None-Match": etag },
+      });
+      assert.equal(cssRes2.status, 304);
+      const identity = await fetch(server.url + "/_preview-assets/hljs.css", { headers: { "Accept-Encoding": "gzip;q=0, *;q=1" } });
+      assert.equal(identity.headers.get("content-encoding"), null);
+      await identity.arrayBuffer();
+      const conditional = await fetch(server.url + "/_preview-assets/hljs.css", {
+        headers: { "If-None-Match": '"other", ' + etag.replace(/^W\//, "") },
+      });
+      assert.equal(conditional.status, 304);
+      assert.equal(htmlRes.headers.get("content-encoding"), "gzip");
+
+      // Theme client script is served with ETag
+      const themeJs = await fetch(`${server.url}/_preview-assets/client/theme.js`);
+      assert.equal(themeJs.status, 200);
+      assert.match(await themeJs.text(), /markv:theme/);
+
+      // Modify only page A and verify fresh render while B remains intact
+      await writeFile(join(dir, "a.md"), "# Page A Updated\n\nStill links [[b]].\n", "utf8");
+      // Wait for watcher debounce/invalidation
+      let updated = "";
+      for (let i = 0; i < 30; i++) {
+        updated = await (await fetch(server.url)).text();
+        if (updated.includes("Page A Updated")) break;
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      assert.match(updated, /Page A Updated/);
+      const pageB = await (await fetch(`${server.url}/?p=1`)).text();
+      assert.match(pageB, /Page B/);
+    } finally {
+      await server.close();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("markv review subcommands work end-to-end", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "markv-review-subcmd-"));
+  try {
+    const md = join(dir, "note.md");
+    await writeFile(md, "# Review Doc\n\nParagraph to annotate.\n", "utf8");
+    const server = await startPreviewServer([md], { port: 0 });
+    let noteId;
+    try {
+      const html = await (await fetch(server.url)).text();
+      const meta = JSON.parse(html.match(/id="review-data">([^<]+)/)[1]);
+      const target = meta.blocks.find((b) => b.start === 3);
+      assert.ok(target);
+      const post = await fetch(`${server.url}/_annotations?doc=note.md`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: server.url },
+        body: JSON.stringify({
+          kind: "point",
+          block: target.id,
+          revision: meta.revision,
+          body: "Clarify this sentence.",
+        }),
+      });
+      assert.equal(post.status, 201);
+      noteId = (await post.json()).id;
+    } finally {
+      await server.close();
+    }
+
+    const listRes = JSON.parse(runBin("review", "list", dir));
+    assert.ok(Array.isArray(listRes.entries));
+    assert.equal(listRes.entries.length, 1);
+    assert.equal(listRes.entries[0].openCount, 1);
+
+    const annRes = JSON.parse(runBin("review", "annotations", md, "--brief", "--status", "open"));
+    assert.equal(annRes.annotations.length, 1);
+    assert.equal(annRes.annotations[0].id, noteId);
+
+    const replyRes = JSON.parse(runBin("review", "reply", md, noteId, "Done, clarified."));
+    assert.ok(replyRes.id);
+    assert.equal(replyRes.body, "Done, clarified.");
+
+    const after = JSON.parse(runBin("review", "annotations", md, "--status", "open"));
+    assert.equal(after.annotations.length, 0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

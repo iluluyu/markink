@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>相位叠加交互演示</title>
+<style>
+  body {
+    margin: 0;
+    padding: 18px 20px;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", system-ui, sans-serif;
+    background: #ffffff;
+    color: #1d1d1f;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+    font-size: 13px;
+    color: #515154;
+  }
+  input[type="range"] { accent-color: #0071e3; width: 200px; }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 150px;
+    border-radius: 10px;
+    background: #f8f8f6;
+  }
+</style>
+</head>
+<body>
+  <div class="row">
+    <label>相对相位差 Δφ = <strong id="phi-val">0.00 π</strong>
+      <input id="phi" type="range" min="0" max="2" step="0.05" value="0">
+    </label>
+    <span id="state-tag" style="font-weight:600;color:#0071e3">相长干涉（振幅加倍）</span>
+  </div>
+  <canvas id="wave" width="760" height="150"></canvas>
+  <script>
+    const slider = document.getElementById('phi');
+    const phiVal = document.getElementById('phi-val');
+    const tag = document.getElementById('state-tag');
+    const canvas = document.getElementById('wave');
+    const ctx = canvas.getContext('2d');
+    function draw() {
+      const phi = Number(slider.value) * Math.PI;
+      phiVal.textContent = Number(slider.value).toFixed(2) + ' π';
+      const amp = Math.abs(Math.cos(phi / 2));
+      tag.textContent = amp > 0.85 ? '相长干涉（振幅增强）' : amp < 0.2 ? '相消干涉（近乎抵消）' : '部分干涉（过渡态）';
+      const w = canvas.width, h = canvas.height, mid = h / 2;
+      ctx.clearRect(0, 0, w, h);
+      ctx.strokeStyle = 'rgba(20,20,19,0.08)';
+      ctx.beginPath(); ctx.moveTo(0, mid); ctx.lineTo(w, mid); ctx.stroke();
+      const plot = (fn, color, lw) => {
+        ctx.strokeStyle = color; ctx.lineWidth = lw; ctx.beginPath();
+        for (let x = 0; x <= w; x += 4) {
+          const t = (x / w) * Math.PI * 6;
+          const y = mid - fn(t) * 28;
+          x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      };
+      plot((t) => Math.sin(t), 'rgba(134,134,139,0.45)', 1.4);
+      plot((t) => Math.sin(t + phi), 'rgba(224,90,43,0.45)', 1.4);
+      plot((t) => Math.sin(t) + Math.sin(t + phi), '#0071e3', 2.6);
+    }
+    slider.addEventListener('input', draw);
+    draw();
+  </script>
+</body>
+</html>

@@ -1,0 +1,61 @@
+{
+  "name": "markv-cli",
+  "version": "0.1.0",
+  "description": "Offline-first interactive visual reading & human-AI review canvas for Markdown, Vue 3, SVG, HTML, KaTeX, Mermaid, and Chart.js",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/iluluyu/markv.git"
+  },
+  "homepage": "https://github.com/iluluyu/markv#readme",
+  "bugs": {
+    "url": "https://github.com/iluluyu/markv/issues"
+  },
+  "keywords": [
+    "markdown",
+    "preview",
+    "vue",
+    "katex",
+    "mermaid",
+    "canvas",
+    "annotation",
+    "offline",
+    "slidev",
+    "academic",
+    "cli"
+  ],
+  "bin": {
+    "markv": "./bin/markv.mjs"
+  },
+  "exports": {
+    ".": "./src/index.mjs",
+    "./preview": "./src/preview.mjs",
+    "./render": "./src/render.mjs",
+    "./annotations": "./src/annotation-store.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev": "node bin/markv.mjs",
+    "test": "node --test test/*.test.mjs",
+    "test:browser": "node test/browser-canvas.mjs && node test/browser-islands.mjs && node test/browser-review.mjs && node test/browser-theme.mjs"
+  },
+  "dependencies": {
+    "@vue/compiler-dom": "^3.5.48",
+    "@vue/compiler-sfc": "^3.5.48",
+    "chart.js": "^4.5.1",
+    "highlight.js": "^11.11.1",
+    "katex": "^0.16.22",
+    "markdown-it": "^14.1.0",
+    "mermaid": "^11.12.0",
+    "vue": "^3.5.48"
+  }
+}

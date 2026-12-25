@@ -1,0 +1,5 @@
+node_modules/
+artifacts/
+designs/rev/
+*.tgz
+.DS_Store

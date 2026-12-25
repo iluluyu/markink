@@ -1,0 +1,1057 @@
+import http from "node:http";
+import { watch } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFile, writeFile, mkdir, stat, readdir, realpath } from "node:fs/promises";
+import { resolve, dirname, extname, basename, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
+import { buildHtmlDocument, ASSET_PATHS, getCombinedHljsCss } from "./template.mjs";
+import { reviewClient } from "./workspace.mjs";
+import { annotationConfig, createAnnotationStore, collectAnnotations, readReviewIndex } from "./annotation-store.mjs";
+import { createSourceStore } from "./source-store.mjs";
+
+const PKG_JSON_PATH = fileURLToPath(new URL("../package.json", import.meta.url));
+let cachedVersion = null;
+async function getPackageVersion() {
+  if (cachedVersion) return cachedVersion;
+  try {
+    cachedVersion = JSON.parse(await readFile(PKG_JSON_PATH, "utf8")).version || "0.1.0";
+  } catch {
+    cachedVersion = "0.1.0";
+  }
+  return cachedVersion;
+}
+
+function acceptsGzip(req) {
+  const encodings = (req.headers['accept-encoding'] || '').toLowerCase().split(',');
+  const quality = coding => {
+    const item = encodings.find(value => value.split(';', 1)[0].trim() === coding);
+    if (!item) return undefined;
+    const weight = item.match(/;\s*q\s*=\s*([^;]+)/);
+    return weight ? Number(weight[1]) : 1;
+  };
+  return (quality('gzip') ?? quality('*') ?? 0) > 0;
+}
+
+const STATIC_ASSET_CACHE = new Map();
+function buildEncodedPayload(buf, contentType) {
+  const etag = `W/"${createHash("sha1").update(buf).digest("base64url")}"`;
+  const compressible = buf.length >= 1024 && /^(?:text\/|application\/(?:javascript|json|xml)|image\/svg\+xml)/i.test(contentType);
+  const gzip = compressible ? gzipSync(buf, { level: 6 }) : null;
+  return { buf, gzip, etag, contentType };
+}
+
+async function loadStaticAsset(cacheKey, loader, contentType) {
+  let entry = STATIC_ASSET_CACHE.get(cacheKey);
+  if (!entry) {
+    const raw = await loader();
+    const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw, "utf8");
+    entry = buildEncodedPayload(buf, contentType);
+    STATIC_ASSET_CACHE.set(cacheKey, entry);
+  }
+  return entry;
+}
+
+function sendEncoded(req, res, payload, cacheControl) {
+  const headers = {
+    "Content-Type": payload.contentType,
+    "Cache-Control": cacheControl,
+    ETag: payload.etag,
+    Vary: "Accept-Encoding",
+  };
+  if (req.headers['if-none-match']?.split(',').some(value => {
+    const tag = value.trim();
+    return tag === '*' || tag.replace(/^W\//, '') === payload.etag.slice(2);
+  })) {
+    res.writeHead(304, headers).end();
+    return;
+  }
+  const acceptGzip = acceptsGzip(req);
+  if (acceptGzip && payload.gzip) {
+    res.writeHead(200, { ...headers, "Content-Encoding": "gzip", "Content-Length": payload.gzip.length });
+    res.end(payload.gzip);
+  } else {
+    res.writeHead(200, { ...headers, "Content-Length": payload.buf.length });
+    res.end(payload.buf);
+  }
+}
+
+function sendHtml(req, res, html) {
+  const buf = Buffer.from(html, "utf8");
+  const acceptGzip = buf.length >= 1024 && acceptsGzip(req);
+  if (acceptGzip) {
+    const gz = gzipSync(buf, { level: 4 });
+    res.writeHead(200, {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Content-Encoding": "gzip",
+      "Content-Length": gz.length,
+      Vary: "Accept-Encoding",
+    });
+    res.end(gz);
+  } else {
+    res.writeHead(200, {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Content-Length": buf.length,
+      Vary: "Accept-Encoding",
+    });
+    res.end(buf);
+  }
+}
+
+const FILE_RENDER_CACHE_MAX = 256;
+const fileRenderCache = new Map();
+
+function cloneCachedPage(base) {
+  return {
+    ...base,
+    links: [],
+    backlinks: [],
+    linkContexts: base.linkContexts ? [...base.linkContexts] : [],
+    pageStyles: base.pageStyles ? base.pageStyles.map((s) => ({ ...s })) : [],
+  };
+}
+
+const IGNORED_DIRS = new Set(["node_modules", ".git", "history.git", "artifacts", "dist", "__pycache__"]);
+const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg)$/i;
+const HTML_EXT_RE = /\.html?$/i;
+
+function escapeAttr(str) {
+  return String(str)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+async function collectFiles(dir, extRe, prioritizeReadme, scannedDirs, policy, out = []) {
+  scannedDirs?.add(dir);
+  const entries = await readdir(dir, { withFileTypes: true });
+  entries.sort((a, b) => {
+    const rank = (e) => {
+      if (!e.isDirectory() && prioritizeReadme) {
+        const lower = e.name.toLowerCase();
+        if (lower === "readme.md" || lower === "index.md" || lower === "index.html") return 0;
+      }
+      return e.isDirectory() ? 2 : 1;
+    };
+    const r = rank(a) - rank(b);
+    return r !== 0 ? r : a.name.localeCompare(b.name, undefined, { numeric: true });
+  });
+  for (const entry of entries) {
+    if (entry.name.startsWith(".") || IGNORED_DIRS.has(entry.name)) continue;
+    if (entry.isDirectory() && entry.name === "rev" && basename(dir) === "designs") continue;
+    const full = resolve(dir, entry.name);
+    if (entry.isSymbolicLink() || (!entry.isDirectory() && !entry.isFile())) continue;
+    if (entry.isDirectory()) {
+      if (policy) {
+        try { await policy.check(full); }
+        catch (err) { if (err.status === 403) continue; throw err; }
+      }
+      await collectFiles(full, extRe, prioritizeReadme, scannedDirs, policy, out);
+    } else if (extRe.test(entry.name)) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+function commonAncestorDir(paths) {
+  if (!paths.length) return process.cwd();
+  const dirs = paths.map(p => resolve(p).split(sep));
+  const first = dirs[0];
+  let len = first.length;
+  for (const d of dirs.slice(1)) {
+    let i = 0;
+    while (i < len && i < d.length && first[i] === d[i]) i++;
+    len = i;
+  }
+  return first.slice(0, len).join(sep) || sep;
+}
+
+export async function resolveInputPages(inputs, scannedDirs, policy) {
+  const list = Array.isArray(inputs) ? inputs : [inputs];
+  const entries = [];
+  const seenFiles = new Set();
+  const explicitImages = [];
+  const seenImg = new Set();
+
+  for (const item of list) {
+    const abs = resolve(item);
+    if (policy) await policy.check(abs);
+    const info = await stat(abs);
+    if (info.isDirectory()) {
+      const mdFiles = await collectFiles(abs, /\.md$/i, true, scannedDirs, policy);
+      if (mdFiles.length) {
+        for (const f of mdFiles) {
+          if (!seenFiles.has(f)) {
+            seenFiles.add(f);
+            entries.push({ type: "markdown", absPath: f });
+          }
+        }
+      } else {
+        const imgFiles = await collectFiles(abs, IMAGE_EXT_RE, false, scannedDirs, policy);
+        if (imgFiles.length) {
+          entries.push({
+            type: "gallery",
+            baseDir: abs,
+            title: basename(abs) || "Figures Preview",
+            imagePaths: imgFiles,
+          });
+        } else {
+          const htmlFiles = await collectFiles(abs, HTML_EXT_RE, true, scannedDirs, policy);
+          for (const f of htmlFiles) {
+            if (!seenFiles.has(f)) {
+              seenFiles.add(f);
+              entries.push({ type: "html", absPath: f });
+            }
+          }
+        }
+      }
+    } else if (IMAGE_EXT_RE.test(abs)) {
+      if (!seenImg.has(abs)) {
+        seenImg.add(abs);
+        explicitImages.push(abs);
+      }
+    } else if (HTML_EXT_RE.test(abs)) {
+      if (!seenFiles.has(abs)) {
+        seenFiles.add(abs);
+        entries.push({ type: "html", absPath: abs });
+      }
+    } else {
+      if (!seenFiles.has(abs)) {
+        seenFiles.add(abs);
+        entries.push({ type: "markdown", absPath: abs });
+      }
+    }
+  }
+
+  if (explicitImages.length) {
+    entries.push({
+      type: "gallery",
+      baseDir: commonAncestorDir(explicitImages.map(p => dirname(p))),
+      title: explicitImages.length === 1 ? basename(explicitImages[0]) : "Figures Preview",
+      imagePaths: explicitImages,
+    });
+  }
+
+  if (!entries.length) {
+    throw Object.assign(new Error(`No Markdown, HTML, or image files found in: ${list.join(", ")}`), { status: 404 });
+  }
+  return entries;
+}
+
+function formatBytes(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+async function buildGalleryMarkdown(entry, policy) {
+  const lines = [`# ${entry.title}`, ""];
+  for (const absImg of entry.imagePaths) {
+    await policy.file(absImg);
+    const rel = relative(entry.baseDir, absImg).split(sep).join("/");
+    let meta = extname(absImg).slice(1).toUpperCase();
+    try {
+      const st = await stat(absImg);
+      meta += ` · ${formatBytes(st.size)}`;
+    } catch {
+      // ignore stat failure
+    }
+    const encodedSrc = rel.split("/").map(encodeURIComponent).join("/");
+    lines.push(`## ${rel}`, "");
+    lines.push(`<div class="fig-meta">${meta}</div>`);
+    lines.push(`<div class="fig-card visual-block" data-visual="image" data-zoomable="true"><img src="${encodedSrc}" alt="${escapeAttr(rel)}"></div>`, "");
+  }
+  return lines.join("\n");
+}
+
+async function renderHtmlEntry(entry, { serveRoot, assets, file }) {
+  const rawHtml = await readFile(file, "utf8");
+  const titleMatch = rawHtml.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+  const title = titleMatch ? titleMatch[1].trim() : basename(entry.absPath, extname(entry.absPath));
+  const relPath = relative(serveRoot, entry.absPath).split(sep).join("/") || basename(entry.absPath);
+  const src = relPath.split("/").map(encodeURIComponent).join("/");
+  const frameHtml = await assets.html(`<div class="html-page-stage" data-visual="widget" data-zoomable="true"><iframe class="html-embed-frame html-page-iframe" sandbox="allow-scripts" src="${escapeAttr(src)}" title="${escapeAttr(title)}"></iframe></div>`, serveRoot);
+  return {
+    title,
+    meta: {},
+    html: frameHtml,
+    toc: [],
+    hasMermaid: false,
+    hasChart: false,
+    needsVueRuntime: false,
+    hasDocumentVue: false,
+    hasVueIslands: false,
+    hasVue: false,
+    sections: {},
+    linkContexts: [],
+    hasReactiveKatex: false,
+    vueSetup: null,
+    pageStyles: [],
+    excerpt: "HTML 交互页面",
+    blocks: [],
+    rawSource: rawHtml,
+    isHtmlPage: true,
+    path: relPath,
+    links: [],
+    backlinks: [],
+  };
+}
+
+async function renderPages(inputs, opts = {}) {
+  // Keep --help, --list and CLI validation independent of the rendering stack.
+  const [{ renderMarkdown, rewritePageLinks }, { createAssets, createFilePolicy }] = await Promise.all([
+    import("./render.mjs"), import("./assets.mjs"),
+  ]);
+  const scannedDirs = new Set();
+  const standalone = Boolean(opts.standalone);
+  const items = (Array.isArray(inputs) ? inputs : [inputs]).map(item => resolve(item));
+  const serveRoot = opts.root ? resolve(opts.root) : commonAncestorDir(await Promise.all(items.map(async item =>
+    (await stat(item)).isDirectory() ? item : dirname(item))));
+  const storeConfig = annotationConfig(await realpath(serveRoot), opts.annotationsDir);
+  const policy = opts.policy || await createFilePolicy(serveRoot, storeConfig);
+  const entries = await resolveInputPages(inputs, scannedDirs, policy);
+
+  const hrefFor = (index) => standalone ? `#p=${index}` : `/?p=${index}`;
+  const pagesByPath = new Map();
+
+  const watchedFiles = new Set();
+  const renderedResults = await Promise.all(entries.map(async (entry) => {
+    const entryWatched = new Set();
+    const entryWarnings = [];
+    const entryAssets = createAssets({ policy, standalone, watchedFiles: entryWatched, warnings: entryWarnings });
+    const file = entry.absPath && await policy.file(entry.absPath);
+    if (file) {
+      entryWatched.add(entry.absPath);
+      entryWatched.add(file);
+    }
+    if (entry.type === "html") {
+      const rendered = await renderHtmlEntry(entry, { serveRoot, assets: entryAssets, file });
+      return { entry, rendered, watched: entryWatched, warnings: entryWarnings };
+    }
+
+    if (entry.type === "markdown" && file) {
+      const baseDir = dirname(entry.absPath);
+      const source = await readFile(file, "utf8");
+      const sourceHash = createHash("sha256").update(source).digest("hex");
+      // Cache only the pure Markdown transform. Asset resolution depends on
+      // current files, symlink targets, export mode and the caller's policy.
+      const cacheKey = entry.absPath;
+      const hit = fileRenderCache.get(cacheKey);
+      let rendered;
+      if (hit?.sourceHash === sourceHash) {
+        rendered = cloneCachedPage(hit.base);
+      } else {
+        const fallbackTitle = basename(entry.absPath, extname(entry.absPath));
+        rendered = renderMarkdown(source, { fallbackTitle, annotate: true });
+        if (!hit && fileRenderCache.size >= FILE_RENDER_CACHE_MAX) {
+          fileRenderCache.delete(fileRenderCache.keys().next().value);
+        }
+        fileRenderCache.set(cacheKey, { sourceHash, base: cloneCachedPage(rendered) });
+      }
+      rendered.path = relative(serveRoot, entry.absPath).split(sep).join("/") || entry.title;
+      rendered.doc = rendered.path;
+      rendered.links = [];
+      rendered.backlinks = [];
+      rendered.html = await entryAssets.html(rendered.html, baseDir);
+      for (const style of rendered.pageStyles) style.css = await entryAssets.css(style.css, baseDir);
+
+      return { entry, rendered, watched: entryWatched, warnings: entryWarnings };
+    }
+
+    const baseDir = entry.baseDir;
+    const source = await buildGalleryMarkdown(entry, policy);
+    const rendered = renderMarkdown(source, { fallbackTitle: entry.title, annotate: false });
+    rendered.path = relative(serveRoot, entry.baseDir).split(sep).join("/") || entry.title;
+    rendered.links = [];
+    rendered.backlinks = [];
+    rendered.html = await entryAssets.html(rendered.html, baseDir);
+    for (const style of rendered.pageStyles) style.css = await entryAssets.css(style.css, baseDir);
+    return { entry, rendered, watched: entryWatched, warnings: entryWarnings };
+  }));
+
+  const pages = [];
+  for (const item of renderedResults) {
+    for (const w of item.watched) watchedFiles.add(w);
+    if (opts.warnings) {
+      for (const warn of item.warnings) {
+        if (!opts.warnings.includes(warn)) opts.warnings.push(warn);
+      }
+    }
+    const idx = pages.length;
+    pages.push(item.rendered);
+    if (item.entry.type === "html" || item.entry.type === "markdown") {
+      pagesByPath.set(item.entry.absPath, { index: idx, page: item.rendered, file: item.entry.absPath });
+    }
+  }
+
+  const aliases = new Map();
+  for (const target of pagesByPath.values()) {
+    for (const name of new Set([target.page.title, basename(target.file, extname(target.file))].map((s) => s.toLowerCase()))) {
+      aliases.set(name, aliases.has(name) ? null : target);
+    }
+  }
+  pages.forEach((page, index) => {
+    const file = entries[index].absPath;
+    if (!file || entries[index].type === "html") return;
+    const resolveWiki = (name) => {
+      if (!name) return pagesByPath.get(file);
+      const hasExt = /\.(?:md|html?)$/i.test(name);
+      const candidates = hasExt ? [name] : [`${name}.md`, `${name}.html`];
+      for (const cand of candidates) {
+        const relativeTarget = pagesByPath.get(resolve(dirname(file), cand));
+        if (relativeTarget) return relativeTarget;
+        const rootTarget = pagesByPath.get(resolve(serveRoot, cand));
+        if (rootTarget) return rootTarget;
+      }
+      return aliases.get(name.replace(/\.(?:md|html?)$/i, "").toLowerCase());
+    };
+    const links = new Map();
+    page.html = rewritePageLinks(page.html, { file, pagesByPath, resolveWiki, hrefFor, linkContexts: page.linkContexts,
+      addLink(target, context) {
+        if (target === index) return;
+        if (!links.has(target)) links.set(target, []);
+        if (context) links.get(target).push(context);
+      } });
+    page.links = [...links.keys()];
+    page.linkContexts = Object.fromEntries(links);
+  });
+
+  // Compute reverse bi-directional backlinks across all pages
+  pages.forEach((page, fromIndex) => {
+    for (const toIndex of page.links) {
+      const target = pages[toIndex];
+      if (!target || toIndex === fromIndex) continue;
+      target.backlinks.push({
+        index: fromIndex,
+        title: page.title,
+        path: page.path,
+        excerpt: page.excerpt,
+        mutual: target.links.includes(fromIndex),
+        contexts: page.linkContexts[toIndex],
+      });
+    }
+  });
+
+  return { entries, pages, serveRoot, watchedFiles, scannedDirs, policy, storeConfig };
+}
+
+export async function renderFileToHtml(inputs, opts = {}) {
+  const { pages } = await renderPages(inputs, opts);
+  return buildHtmlDocument({ pages }, opts);
+}
+
+export async function exportStandaloneHtml(inputs, outPath, opts = {}) {
+  const absOut = resolve(outPath);
+  const options = { ...opts, standalone: true, liveReload: false };
+  const { pages, entries } = await renderPages(inputs, options);
+  const output = await stat(absOut).catch(error => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (output) {
+    for (const entry of entries) {
+      for (const path of entry.imagePaths || [entry.absPath]) {
+        const input = await stat(path);
+        if (input.dev === output.dev && input.ino === output.ino) {
+          throw new Error("Output would overwrite an input file. Choose another path with --out.");
+        }
+      }
+    }
+  }
+  const html = await buildHtmlDocument({ pages }, options);
+  await mkdir(dirname(absOut), { recursive: true });
+  await writeFile(absOut, html, "utf8");
+  return absOut;
+}
+
+function sendJson(res, status, body, headers = {}) {
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...headers });
+  res.end(JSON.stringify(body));
+}
+
+async function readJson(req, maxBytes = 64 * 1024, label = "批注") {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > maxBytes) {
+      req.resume();
+      throw Object.assign(new Error(`${label}请求过大。`), { status: 413 });
+    }
+    chunks.push(chunk);
+  }
+  try {
+    const value = JSON.parse(Buffer.concat(chunks));
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
+    return value;
+  } catch { throw Object.assign(new Error(`无效的${label}请求。`), { status: 400 }); }
+}
+
+export async function startPreviewServer(inputs, opts = {}) {
+  const { MIME, withResizeReporter } = await import("./assets.mjs");
+  const initial = await renderPages(inputs, { ...opts, standalone: false });
+  const { serveRoot, policy, storeConfig } = initial;
+  const { canonicalRoot } = policy;
+  const sources = createSourceStore(policy);
+  const annotationsDir = storeConfig.dir;
+  const store = createAnnotationStore(annotationsDir, { ...storeConfig, serveRoot: canonicalRoot });
+  const port = opts.port ?? 0;
+  const clients = new Set();
+  const dirWatchers = new Map();
+  let watchedFiles, scannedDirs;
+  let generation = 0;
+  let cached, pending;
+  let closing = false;
+
+  let debounceTimer = null;
+  const invalidate = () => {
+    if (closing) return;
+    generation++;
+    cached = null;
+    clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      for (const res of clients) {
+        res.write("event: reload\ndata: 1\n\n");
+      }
+    }, 80);
+  };
+
+  function publish(result) {
+    ({ watchedFiles, scannedDirs } = result);
+    const dirs = new Set([...scannedDirs, ...[...watchedFiles].map((p) => dirname(p))]);
+    for (const [dir, watcher] of dirWatchers) {
+      if (dirs.has(dir)) continue;
+      watcher.close();
+      dirWatchers.delete(dir);
+    }
+    for (const dir of dirs) {
+      if (closing || dirWatchers.has(dir)) continue;
+      try {
+        const watcher = watch(dir, (event, filename) => {
+          const name = filename?.toString();
+          const isRevDir = name === "rev" && basename(dir) === "designs";
+          const membershipChange = event === "rename" && scannedDirs.has(dir) &&
+            name && !name.startsWith(".") && !IGNORED_DIRS.has(name) && !isRevDir;
+          if (!name || membershipChange || watchedFiles.has(resolve(dir, name))) invalidate();
+        });
+        watcher.on("error", () => {
+          watcher.close();
+          dirWatchers.delete(dir);
+          invalidate();
+        });
+        dirWatchers.set(dir, watcher);
+      } catch {
+        // Best-effort watch
+      }
+    }
+    const documents = new Map();
+    result.pages.forEach((page, i) => {
+      if (page.doc) documents.set(page.doc, { page, file: result.entries[i].absPath });
+    });
+    cached = { pages: result.pages, documents };
+    return cached;
+  }
+
+  function snapshot() {
+    if (cached) return cached;
+    pending ??= (async () => {
+      while (true) {
+        const before = generation;
+        const result = await renderPages(inputs, { root: serveRoot, policy, annotationsDir });
+        if (before === generation) return publish(result);
+      }
+    })().finally(() => { pending = null; });
+    return pending;
+  }
+
+  publish(initial);
+  await store.syncIndex([...cached.documents.keys()]);
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      const { port: localPort } = server.address();
+      if (req.headers.host !== `127.0.0.1:${localPort}` && req.headers.host !== `localhost:${localPort}`) {
+        return sendJson(res, 403, { error: "请使用本地预览地址。" });
+      }
+      const url = new URL(req.url, "http://localhost");
+      const pathname = decodeURIComponent(url.pathname);
+
+      if (opts.paperPicker && (pathname === "/api/papers" || pathname.startsWith("/open/"))) {
+        return await opts.paperPicker.route(req, res, "http://" + req.headers.host);
+      }
+      if (pathname === "/favicon.ico") {
+        res.writeHead(204).end();
+        return;
+      }
+
+      if (pathname === "/" || pathname === "/index.html") {
+        const pageParam = Number(url.searchParams.get("p") || 0);
+        const activeIndex = Number.isFinite(pageParam) ? Math.max(0, Math.floor(pageParam)) : 0;
+        const { pages } = await snapshot();
+        const html = await buildHtmlDocument({ pages }, {
+          standalone: false,
+          liveReload: true,
+          paperPicker: opts.paperPicker,
+          theme: opts.theme,
+          activeIndex,
+        });
+        sendHtml(req, res, html);
+        return;
+      }
+
+      if ((pathname === "/_source" || pathname === "/_annotations") &&
+          ((req.headers.origin && req.headers.origin !== `http://${req.headers.host}`) || req.headers["sec-fetch-site"] === "cross-site")) {
+        return sendJson(res, 403, { error: "禁止跨源访问。" });
+      }
+      if (pathname === "/_source") {
+        const doc = url.searchParams.get("doc");
+        try {
+          const target = (await snapshot()).documents.get(doc);
+          if (!target) return sendJson(res, 404, { error: "文档不在预览范围内。" });
+          if (req.method === "GET") {
+            return sendJson(res, 200, { doc, ...await sources.read(target.file) });
+          }
+          if (req.method !== "PUT") return sendJson(res, 405, { error: "不支持此方法。" });
+          if (req.headers.origin !== `http://${req.headers.host}` || !/^application\/json(?:\s*;|$)/i.test(req.headers["content-type"] || "")) {
+            return sendJson(res, 403, { error: "只允许预览页面保存源码。" });
+          }
+          const input = await readJson(req, 2 * 1024 * 1024, "源码");
+          const result = await sources.save(target.file, input);
+          if (result.error) return sendJson(res, 409, result);
+          invalidate();
+          return sendJson(res, 200, { doc, ...result });
+        } catch (err) {
+          return sendJson(res, err.status || 500, { error: err.status ? err.message : "无法读写本地源码文件。" });
+        }
+      }
+
+      if (pathname === "/_annotations") {
+        const doc = url.searchParams.get("doc");
+        try {
+          if (req.method === "GET") {
+            if (!(await snapshot()).documents.has(doc)) return sendJson(res, 404, { error: "文档不在预览范围内。" });
+            const { tag, notes } = await store.snapshot(doc, req.headers["if-none-match"]);
+            if (!notes) {
+              res.writeHead(304, { ETag: tag, "Cache-Control": "no-store" }).end();
+              return;
+            }
+            return sendJson(res, 200, notes, { ETag: tag });
+          }
+          if (req.method !== "POST" && req.method !== "DELETE") return sendJson(res, 405, { error: "不支持此方法。" });
+          if (req.headers.origin !== `http://${req.headers.host}` || !/^application\/json(?:\s*;|$)/i.test(req.headers["content-type"] || "")) {
+            return sendJson(res, 403, { error: "只允许预览页面提交批注。" });
+          }
+          const input = await readJson(req);
+          const target = (await snapshot()).documents.get(doc);
+          if (!target) return sendJson(res, 404, { error: "文档不在预览范围内。" });
+          if (req.method === "DELETE") {
+            await store.remove(doc, input.id, { eraserReplies: input.eraserReplies, eraserConfirmed: input.eraserConfirmed });
+            return sendJson(res, 200, { id: input.id });
+          }
+          if (target.page.revision === input.revision) {
+            const source = await readFile(await policy.file(target.file), "utf8").catch((err) => {
+              if (err.code === "ENOENT") return null;
+              throw err;
+            });
+            if (source === null || createHash("sha256").update(source).digest("hex") !== input.revision) {
+              invalidate();
+              return sendJson(res, 409, { error: "源文件已改变，请刷新后重新选取位置；草稿仍会保留。" });
+            }
+          }
+          const saved = await store.add(target.page, input);
+          return sendJson(res, 201, saved);
+        } catch (err) {
+          return sendJson(res, err.status || 500, { error: err.status ? err.message : "无法读写本地批注，请检查存储路径和权限。" });
+        }
+      }
+
+      if (pathname === "/_events") {
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache",
+          Connection: "keep-alive",
+        });
+        res.write(": connected\n\n");
+        clients.add(res);
+        req.on("close", () => clients.delete(res));
+        return;
+      }
+
+      if (pathname === "/_preview-assets/review-client.js" || pathname === "/_preview-assets/drawing-tools.js" ||
+          pathname === "/_preview-assets/ink-eraser.js") {
+        const fileUrl = new URL(basename(pathname), reviewClient);
+        const payload = await loadStaticAsset(pathname, () => readFile(fileUrl), MIME[".js"]);
+        sendEncoded(req, res, payload, "public, max-age=0, must-revalidate");
+        return;
+      }
+      if (pathname === "/_preview-assets/katex/katex.min.css") {
+        const payload = await loadStaticAsset(pathname, () => readFile(ASSET_PATHS.katexCss), "text/css; charset=utf-8");
+        sendEncoded(req, res, payload, "public, max-age=86400");
+        return;
+      }
+      if (pathname === "/_preview-assets/katex/katex.min.js") {
+        const payload = await loadStaticAsset(pathname, () => readFile(ASSET_PATHS.katexJs), "text/javascript; charset=utf-8");
+        sendEncoded(req, res, payload, "public, max-age=86400");
+        return;
+      }
+      if (pathname.startsWith("/_preview-assets/katex/fonts/")) {
+        const fontName = pathname.slice("/_preview-assets/katex/fonts/".length);
+        const fontPath = resolve(ASSET_PATHS.katexFontsDir, fontName);
+        if (!fontPath.startsWith(ASSET_PATHS.katexFontsDir + sep)) {
+          res.writeHead(403).end("Forbidden");
+          return;
+        }
+        const payload = await loadStaticAsset(pathname, () => readFile(fontPath), MIME[extname(fontPath)] || "application/octet-stream");
+        sendEncoded(req, res, payload, "public, max-age=31536000, immutable");
+        return;
+      }
+      if (pathname === "/_preview-assets/hljs.css") {
+        const payload = await loadStaticAsset(pathname, () => getCombinedHljsCss(), "text/css; charset=utf-8");
+        sendEncoded(req, res, payload, "public, max-age=86400");
+        return;
+      }
+      if (pathname === "/_preview-assets/mermaid.min.js") {
+        const payload = await loadStaticAsset(pathname, () => readFile(ASSET_PATHS.mermaidJs), "text/javascript; charset=utf-8");
+        sendEncoded(req, res, payload, "public, max-age=86400");
+        return;
+      }
+      if (pathname === "/_preview-assets/chart.umd.min.js") {
+        const payload = await loadStaticAsset(pathname, () => readFile(ASSET_PATHS.chartJs), "text/javascript; charset=utf-8");
+        sendEncoded(req, res, payload, "public, max-age=86400");
+        return;
+      }
+      if (pathname === "/_preview-assets/vue.global.prod.js") {
+        const payload = await loadStaticAsset(pathname, () => readFile(ASSET_PATHS.vueJs), "text/javascript; charset=utf-8");
+        sendEncoded(req, res, payload, "public, max-age=86400");
+        return;
+      }
+      if (pathname.startsWith("/_preview-assets/client/")) {
+        const name = pathname.slice("/_preview-assets/client/".length);
+        if (ASSET_PATHS.clientFiles.includes(name)) {
+          const payload = await loadStaticAsset(pathname, () => readFile(resolve(ASSET_PATHS.clientDir, name)), MIME[".js"]);
+          sendEncoded(req, res, payload, "public, max-age=0, must-revalidate");
+          return;
+        }
+      }
+
+      const rel = pathname.startsWith("/_file/") ? pathname.slice("/_file/".length) : pathname.replace(/^\/+/, "");
+      const candidate = resolve(serveRoot, rel);
+      const realCandidate = await policy.file(candidate);
+      res.writeHead(200, {
+        "Content-Type": MIME[extname(candidate).toLowerCase()] || "application/octet-stream",
+        ...(/\.(?:html?|svg)$/i.test(candidate) && { "Content-Security-Policy": "sandbox allow-scripts" }),
+        "Cache-Control": "no-store",
+      });
+      if (HTML_EXT_RE.test(candidate) && url.searchParams.has("_md_embed", "1")) {
+        res.end(withResizeReporter(await readFile(realCandidate, "utf8")));
+      } else res.end(await readFile(realCandidate));
+    } catch (err) {
+      if (res.headersSent) return res.destroy();
+      if (err.status === 403) return res.writeHead(403).end("Forbidden");
+      res.writeHead(404).end("Not found");
+    }
+  });
+
+  await new Promise((ok, fail) => {
+    const onError = (err) => {
+      if (err.code === "EADDRINUSE" && port !== 0) {
+        server.listen(0, "127.0.0.1");
+        return;
+      }
+      fail(err);
+    };
+    server.on("error", onError);
+    server.once("listening", () => {
+      server.off("error", onError);
+      ok();
+    });
+    server.listen(port, "127.0.0.1");
+  });
+
+  const url = `http://127.0.0.1:${server.address().port}`;
+  return {
+    url,
+    files: [...watchedFiles],
+    root: serveRoot,
+    annotationsDir,
+    close: async () => {
+      closing = true;
+      clearTimeout(debounceTimer);
+      for (const w of dirWatchers.values()) w.close();
+      dirWatchers.clear();
+      for (const client of clients) client.end();
+      clients.clear();
+      await new Promise((ok, fail) => server.close((err) => (err ? fail(err) : ok())));
+    },
+  };
+}
+
+function openBrowser(url) {
+  import("node:child_process").then(({ spawn }) => {
+    const [cmd, args] = process.platform === "darwin"
+      ? ["open", [url]]
+      : process.platform === "win32"
+        ? ["cmd", ["/c", "start", "", url]]
+        : ["xdg-open", [url]];
+    const child = spawn(cmd, args, { detached: true, stdio: "ignore" });
+    child.on("error", () => {});
+    child.unref();
+  }).catch(() => {});
+}
+
+function parseArgs(rawArgv) {
+  const argv = [...rawArgv];
+  let subcommand = null;
+  let reviewAction = null;
+
+  if (argv[0] === "dev" || argv[0] === "build" || argv[0] === "review") {
+    subcommand = argv.shift();
+    if (subcommand === "review" && argv[0] && !argv[0].startsWith("-")) {
+      if (["list", "annotations", "reply"].includes(argv[0])) {
+        reviewAction = argv.shift();
+      } else {
+        throw new Error(`Unknown review action: ${argv[0]}. Expected list, annotations, or reply.`);
+      }
+    }
+  }
+
+  const args = {
+    subcommand,
+    reviewAction,
+    files: [],
+    out: null,
+    port: 4321,
+    root: null,
+    theme: "auto",
+    open: false,
+    serve: false,
+    detach: false,
+    help: false,
+    version: false,
+  };
+
+  if (reviewAction === "list") args.list = true;
+  if (reviewAction === "annotations") args.annotations = true;
+
+  let i = 0;
+  const take = (usage) => {
+    const value = argv[++i];
+    if (!value?.trim() || value.startsWith("--") || /^-[hdopv]$/.test(value)) {
+      throw new Error(`Expected ${usage}.`);
+    }
+    return value;
+  };
+  for (; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--") {
+      args.files.push(...argv.slice(i + 1));
+      break;
+    }
+    if (a === "-h" || a === "--help") args.help = true;
+    else if (a === "-v" || a === "--version") args.version = true;
+    else if (a === "-o" || a === "--out") args.out = take(`${a} <output.html>`);
+    else if (a === "-p" || a === "--port") {
+      const value = take(`${a} <port>`);
+      if (!/^\d+$/.test(value) || Number(value) > 65535) throw new Error(`${a} must be an integer from 0 to 65535.`);
+      args.port = Number(value);
+    } else if (a === "--root") args.root = take("--root <dir>");
+    else if (a === "--annotations-dir") args.annotationsDir = take("--annotations-dir <dir>");
+    else if (a === "--theme") {
+      const value = take("--theme <auto|light|dark>");
+      if (!["auto", "light", "dark"].includes(value)) throw new Error("--theme must be auto, light, or dark.");
+      args.theme = value;
+    } else if (a === "--open") args.open = true;
+    else if (a === "--list") args.list = true;
+    else if (a === "--annotations") args.annotations = true;
+    else if (a === "--brief") args.brief = true;
+    else if (a === "--status") {
+      const value = take("--status <open|replied>");
+      if (!["open", "replied"].includes(value)) throw new Error("--status must be open or replied.");
+      args.status = value;
+    } else if (a === "--since") {
+      const date = new Date(take("--since <ISO date>"));
+      if (!Number.isFinite(date.getTime())) throw new Error("--since must be a valid date (e.g. 2026-01-01T00:00:00Z).");
+      args.since = date.toISOString();
+    } else if (a === "--reply") {
+      const usage = "--reply <annotation-id> <text>";
+      const id = take(usage);
+      const message = take(usage);
+      if (message.length > 4000) throw new Error("--reply text must be at most 4000 characters.");
+      args.reply = [id, message];
+    } else if (a === "--serve") args.serve = true;
+    else if (a === "--detach" || a === "-d") args.detach = true;
+    else if (a.startsWith("-")) throw new Error(`Unknown option: ${a}.`);
+    else args.files.push(a);
+  }
+
+  if (args.help || args.version) return args;
+  if (subcommand === "review" && !reviewAction) throw new Error("Expected review list, annotations, or reply.");
+  if ([args.list, args.annotations, Boolean(args.reply) || reviewAction === "reply"].filter(Boolean).length > 1) {
+    throw new Error("Choose a single review command.");
+  }
+  if (reviewAction === "reply" && !args.reply) {
+    if (args.files.length < 3) {
+      throw new Error("Expected: markv review reply <inputs...> <annotation-id> <text>.");
+    }
+    const message = args.files.pop();
+    const id = args.files.pop();
+    if (message.length > 4000) throw new Error("Reply text must be at most 4000 characters.");
+    args.reply = [id, message];
+  }
+
+  if (subcommand === "build" && !args.out && args.files.length) {
+    const first = resolve(args.files[0]);
+    const stem = basename(first, extname(first)) || "markv-export";
+    args.out = resolve(process.cwd(), `${stem}.html`);
+    if (args.out === first) args.out = resolve(process.cwd(), `${stem}.markv.html`);
+  }
+
+  return args;
+}
+
+async function spawnDetached(args) {
+  const { fork } = await import("node:child_process");
+  const childArgs = [...args.files.map((f) => resolve(f)), "--port", String(args.port), "--theme", args.theme];
+  if (args.root) childArgs.push("--root", resolve(args.root));
+  if (args.annotationsDir) childArgs.push("--annotations-dir", resolve(args.annotationsDir));
+  if (args.out) childArgs.push("--out", resolve(args.out), "--serve");
+
+  const child = fork(fileURLToPath(import.meta.url), childArgs, {
+    detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"],
+  });
+  const info = await new Promise((done, fail) => {
+    child.once("error", fail);
+    child.once("exit", (code) => fail(new Error(`Preview server exited early (${code}).`)));
+    child.once("message", done);
+  });
+  if (child.connected) child.disconnect();
+  child.unref();
+  if (info.error) {
+    child.kill();
+    throw new Error(info.error);
+  }
+  return info;
+}
+
+const HELP_TEXT = `MarkV — Offline-first interactive visual canvas for Markdown, Vue 3, SVG, HTML & reviews
+
+Usage:
+  markv [dev] <file.md | file.html | image | dir>... [options]
+  markv build <inputs...> [-o <output.html>] [--root <dir>] [--theme auto|light|dark]
+  markv review list [dir]
+  markv review annotations <inputs...> [--brief] [--status open|replied] [--since <ISO>]
+  markv review reply <inputs...> <annotation-id> <text>
+
+Options:
+  -p, --port <n>            Server port (default: 4321, auto-picks free port if occupied)
+  -d, --detach              Run preview server in background and print JSON metadata
+  -o, --out <file.html>     Export standalone offline HTML file
+      --serve               Keep serving live preview even when --out is provided
+      --open                Open the preview URL in the default browser
+      --root <dir>          Explicit root directory for relative links and assets
+      --theme <mode>        Default theme: auto (default), light, or dark
+      --annotations-dir <d> Custom directory for review state (default: designs/rev)
+      --list                Shortcut for: markv review list [dir]
+      --annotations         Shortcut for: markv review annotations
+      --reply <id> <text>   Shortcut for: markv review reply
+  -v, --version             Print MarkV version
+  -h, --help                Show this help message`;
+
+export async function runCli(argv = process.argv.slice(2)) {
+  let args;
+  try {
+    args = parseArgs(argv);
+  } catch (err) {
+    console.error(`markv: ${err.message} See --help.`);
+    process.exitCode = 1;
+    return;
+  }
+  if (args.version) {
+    console.log(await getPackageVersion());
+    return;
+  }
+  if (args.help || (!args.list && !args.files.length)) {
+    console.log(HELP_TEXT);
+    if (!args.help) process.exitCode = 1;
+    return;
+  }
+
+  if (args.list) {
+    if (args.files.length > 1) {
+      console.error("markv: Pass at most one directory with --list.");
+      process.exitCode = 1;
+      return;
+    }
+    console.log(JSON.stringify(await readReviewIndex(args.files[0] || process.cwd()), null, 2));
+    return;
+  }
+
+  if (args.annotations || args.reply) {
+    const { pages, serveRoot } = await renderPages(args.files, { root: args.root, annotationsDir: args.annotationsDir });
+    const canonicalRoot = await realpath(serveRoot);
+    const storeConfig = annotationConfig(canonicalRoot, args.annotationsDir);
+    const dir = storeConfig.dir;
+    const store = createAnnotationStore(dir, { ...storeConfig, serveRoot: canonicalRoot });
+    const annotations = await collectAnnotations(pages, store, args.reply ? undefined : {
+      since: args.since,
+      status: args.status,
+      brief: args.brief,
+    });
+    if (args.reply) {
+      const [id, message] = args.reply;
+      const note = annotations.find((item) => item.id === id);
+      if (!note) throw new Error(`Annotation not found in supplied documents: ${id}`);
+      console.log(JSON.stringify(await store.reply(note.file, id, message)));
+    } else {
+      console.log(JSON.stringify({ root: serveRoot, annotationsDir: dir, annotations }, null, 2));
+    }
+    return;
+  }
+
+  if (args.detach) {
+    const info = await spawnDetached(args);
+    for (const warning of info.warnings || []) console.error("markv: 离线导出警告：" + warning);
+    if (args.open && info.url) openBrowser(info.url);
+    console.log(JSON.stringify(info));
+    return;
+  }
+
+  const warnings = [];
+  if (args.out) {
+    const out = await exportStandaloneHtml(args.files, args.out, {
+      root: args.root,
+      annotationsDir: args.annotationsDir,
+      theme: args.theme,
+      warnings,
+    });
+    for (const warning of warnings) console.error("markv: 离线导出警告：" + warning);
+    if (!args.serve) {
+      console.log(JSON.stringify(warnings.length ? { out, warnings } : { out }));
+    }
+  }
+
+  if (!args.out || args.serve) {
+    const server = await startPreviewServer(args.files, {
+      port: args.port,
+      root: args.root,
+      annotationsDir: args.annotationsDir,
+      theme: args.theme,
+    });
+    const info = { url: server.url, pid: process.pid, files: server.files, root: server.root, annotationsDir: server.annotationsDir };
+    if (warnings.length) info.warnings = warnings;
+    if (args.open && server.url) openBrowser(server.url);
+    if (process.send) process.send(info);
+    else console.log(JSON.stringify(info));
+  }
+}
+
+if (import.meta.main) runCli(process.argv.slice(2)).catch((err) => {
+  if (process.send) process.send({ error: err.message });
+  else console.error("markv:", err.message);
+  process.exitCode = 1;
+});
