@@ -248,10 +248,11 @@ export async function buildHtmlDocument(input, opts = {}) {
   const hrefFor = (index) => (standalone ? `#p=${index}` : `/?p=${index}`);
   const sidebarHtml = buildSidebar(current.toc, isMulti ? documentsContent(pages, currentIdx, hrefFor) : "");
   const hasSidebar = Boolean(sidebarHtml);
-  const review = !standalone && liveReload && Boolean(current.doc);
-  const railHtml = review ? buildReviewRail(current) : "";
-  const sourceDrawerHtml = review ? buildSourceDrawer(current) : "";
-  const workspace = isMulti || review;
+  const reviewShell = !standalone && liveReload && pages.some((p) => Boolean(p.doc));
+  const review = reviewShell && Boolean(current.doc);
+  const railHtml = reviewShell ? buildReviewRail(current) : "";
+  const sourceDrawerHtml = reviewShell ? buildSourceDrawer(current) : "";
+  const workspace = isMulti || reviewShell;
   const backlinksHtml = buildBacklinksSection(current.backlinks, hrefFor);
 
   const titleHtml = isMulti
@@ -372,13 +373,13 @@ ${opts.paperPicker?.css || ""}
     <div class="preview-island preview-island-right" role="group" aria-label="阅读与审阅工具">
       ${pagerHtml}
       <button type="button" class="icon-btn" id="copy-md-btn" title="复制原始 Markdown 文档" aria-label="复制 Markdown">${islandIcon("M7 7h8v10H7zM5 13H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v1")}<span class="btn-label">复制 MD</span></button>
-      ${railHtml ? `<button type="button" class="icon-btn" id="review-pen" title="绘图工具 / Drawing tools" aria-label="绘图" aria-pressed="false">${islandIcon("m4 13 9-9 3 3-9 9-4 1 1-4Zm7-7 3 3")}<span class="btn-label">绘图</span></button>
-      <button type="button" class="icon-btn" id="rail-toggle" aria-controls="workspace-rail" aria-label="批注" title="批注">${islandIcon("M16.5 13H8l-4.5 3V5h13zM7 8h6m-6 2.5h4")}<span class="btn-label">批注</span><span class="rail-badge" id="rail-badge" aria-hidden="true"></span></button>
-      <button type="button" class="icon-btn" id="reading-mode" title="阅读 / 审阅模式 · Reading / Review (R)" aria-label="阅读" aria-pressed="false">${islandIcon("M10 5.5C8 4 5 4 2.5 4.5v10c2.5-.5 5.5-.5 7.5 1 2-1.5 5-1.5 7.5-1v-10C15 4 12 4 10 5.5v10")}<span class="btn-label">阅读</span></button>` : ""}
+      ${railHtml ? `<button type="button" class="icon-btn" id="review-pen" title="绘图工具 / Drawing tools" aria-label="绘图" aria-pressed="false"${review ? "" : " hidden"}>${islandIcon("m4 13 9-9 3 3-9 9-4 1 1-4Zm7-7 3 3")}<span class="btn-label">绘图</span></button>
+      <button type="button" class="icon-btn" id="rail-toggle" aria-controls="workspace-rail" aria-label="批注" title="批注"${review ? "" : " hidden"}>${islandIcon("M16.5 13H8l-4.5 3V5h13zM7 8h6m-6 2.5h4")}<span class="btn-label">批注</span><span class="rail-badge" id="rail-badge" aria-hidden="true"></span></button>
+      <button type="button" class="icon-btn" id="reading-mode" title="阅读 / 审阅模式 · Reading / Review (R)" aria-label="阅读" aria-pressed="false"${review ? "" : " hidden"}>${islandIcon("M10 5.5C8 4 5 4 2.5 4.5v10c2.5-.5 5.5-.5 7.5 1 2-1.5 5-1.5 7.5-1v-10C15 4 12 4 10 5.5v10")}<span class="btn-label">阅读</span></button>` : ""}
       <button type="button" class="icon-btn theme-icon-btn" id="theme-toggle-btn" title="切换深色外观 (D)" aria-label="切换深色外观" aria-pressed="false"><svg class="theme-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.6 12.4A5.8 5.8 0 0 1 7.6 4.4a6 6 0 1 0 8 8Z"/></svg></button>
       <button class="icon-btn" id="help-btn" type="button" aria-label="更多操作" title="更多操作" aria-expanded="false" aria-controls="shortcuts-popover">···</button>
       <div class="shortcuts-popover" id="shortcuts-popover">
-        ${review ? `<button class="icon-btn menu-action-btn" id="edit-source-btn" type="button"><span>编辑源码</span><kbd>⌘E</kbd></button>` : ""}
+        ${reviewShell ? `<button class="icon-btn menu-action-btn" id="edit-source-btn" type="button"${review ? "" : " hidden"}><span>编辑源码</span><kbd>⌘E</kbd></button>` : ""}
         <button class="icon-btn menu-action-btn" id="print-btn" type="button"><span>打印 / PDF</span></button>
         <div class="theme-switcher" role="group" aria-label="外观主题">
           <button class="icon-btn" type="button" data-theme-choice="auto" aria-pressed="false">自动</button>
@@ -408,7 +409,7 @@ ${opts.paperPicker?.css || ""}
   ${sidebarHtml}
   ${railHtml}
   ${sourceDrawerHtml}
-  <main class="layout${workspace ? " workspace-layout" : ""}${review ? " workspace-live" : ""}">
+  <main class="layout${workspace ? " workspace-layout" : ""}${reviewShell ? " workspace-live" : ""}">
     <div class="canvas-stage" id="canvas-stage">
       <article class="paper${current.isHtmlPage ? " paper-html-page" : ""}">
         <div class="md-content" id="md-content">${current.html}</div>
@@ -433,8 +434,8 @@ ${opts.paperPicker?.css || ""}
   </div>
   <div class="link-peek" id="link-peek" role="tooltip" hidden></div>
   <div class="selection-bar" id="copy-float-bar" hidden><button type="button" aria-label="复制所选 Markdown">复制 MD</button></div>
-  ${review ? `<div class="selection-bar" id="selection-bar" hidden><button type="button" id="quote-shortcut" aria-label="批注选区" aria-controls="review-draft"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="1.4" aria-hidden="true"><path d="M2.5 2.5h11v8h-6l-3 3v-3h-2z"/></svg>批注</button><span class="selection-bar-sep" aria-hidden="true"></span><button type="button" id="copy-selection-md" aria-label="复制所选 Markdown">复制 MD</button></div>` : ""}
-${standaloneTemplates}${bootScript}${bodyScripts}${clientScriptsHtml}${review ? '<script type="module" src="/_preview-assets/review-client.js"></script>\n' : ""}${liveReloadScript}
+  ${reviewShell ? `<div class="selection-bar" id="selection-bar" hidden><button type="button" id="quote-shortcut" aria-label="批注选区" aria-controls="review-draft"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="1.4" aria-hidden="true"><path d="M2.5 2.5h11v8h-6l-3 3v-3h-2z"/></svg>批注</button><span class="selection-bar-sep" aria-hidden="true"></span><button type="button" id="copy-selection-md" aria-label="复制所选 Markdown">复制 MD</button></div>` : ""}
+${standaloneTemplates}${bootScript}${bodyScripts}${clientScriptsHtml}${reviewShell ? '<script type="module" src="/_preview-assets/review-client.js"></script>\n' : ""}${liveReloadScript}
 </body>
 </html>
 `;

@@ -126,15 +126,23 @@
       var incoming = getLinks(i).includes(idx);
       var relation = row.querySelector('.doc-relation');
       if (relation) {
-        relation.hidden = !incoming && !out.has(i);
-        relation.textContent = relation.hidden ? '' : incoming ? (out.has(i) ? '双向' : '反链') : '出链';
-        relation.title = incoming ? (out.has(i) ? '两份文档互相链接' : '这份文档链接到当前页') : '当前文档链接到这里';
+        var empty = !incoming && !out.has(i);
+        relation.dataset.empty = empty ? 'true' : 'false';
+        if (empty) {
+          relation.setAttribute('aria-hidden', 'true');
+          relation.removeAttribute('title');
+          relation.textContent = '';
+        } else {
+          relation.removeAttribute('aria-hidden');
+          relation.textContent = incoming ? (out.has(i) ? '双向' : '反链') : '出链';
+          relation.title = incoming ? (out.has(i) ? '两份文档互相链接' : '这份文档链接到当前页') : '当前文档链接到这里';
+        }
       }
     });
     saveFoldedDocs();
     syncCollapseAllBtn();
 
-    if (targetRow && scroller && !scroller.matches(':hover')) {
+    if (targetRow && scroller && !scroller.matches(':hover, :focus-within')) {
       var rowRect = targetRow.querySelector('.doc-row-main').getBoundingClientRect();
       var viewRect = scroller.getBoundingClientRect();
       if (rowRect.top < viewRect.top) scroller.scrollTop += rowRect.top - viewRect.top - 8;

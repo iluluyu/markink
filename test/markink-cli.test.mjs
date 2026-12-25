@@ -66,6 +66,37 @@ test("markink CLI supports --version, build subcommand, and --theme dark", async
   }
 });
 
+test("math-expand fence and <math-expand> tag compile and bundle offline KaTeX + Vue runtime", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "markink-math-expand-"));
+  try {
+    const md = join(dir, "derive.md");
+    const out = join(dir, "derive.html");
+    await writeFile(md, [
+      "# Derivation",
+      "",
+      "```math-expand",
+      JSON.stringify({
+        title: "Euler Identity",
+        tex: "e^{i\\pi} + 1 = 0",
+        terms: [{ symbol: "e", name: "Euler number", desc: "Natural base" }],
+        steps: [{ title: "Substitute x = pi", tex: "e^{i\\pi} = \\cos\\pi + i\\sin\\pi = -1", note: "Using $e^{ix}=\\cos x + i\\sin x$." }],
+      }),
+      "```",
+      "",
+    ].join("\n"), "utf8");
+
+    const buildOut = JSON.parse(runBin("build", md, "-o", out));
+    assert.equal(buildOut.out, out);
+    const html = await readFile(out, "utf8");
+    assert.match(html, /class="math-expand-host"/);
+    assert.match(html, /data-asset="vue"/);
+    assert.match(html, /data-asset="katex-js"/);
+    assert.match(html, /MathExpandComponent/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("markink server serves gzipped HTML, cached ETag assets (304), dual hljs CSS, and incremental renders", async () => {
   const dir = await mkdtemp(join(tmpdir(), "markink-perf-"));
   try {

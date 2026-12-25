@@ -48,6 +48,51 @@ const ngLabel = computed(() => ngRun.value.hitStep !== null ? `${ngRun.value.hit
 const liveEquation = computed(() =>
   `\\theta^{(t+1)} = \\theta^{(t)} - ${lr.value.toFixed(2)}\\,(H + ${damping.value.toFixed(2)} I)^{-1} \\nabla f(\\theta^{(t)}), \\quad H = \\mathrm{diag}(1, ${kappa})`
 )
+
+const ngTerms = [
+  { symbol: '\\eta', name: '学习率', desc: '控制每步沿预条件方向前进的标量步长；当前设定为 $\\eta$，在图中可通过滑块实时拖动。' },
+  { symbol: 'F(\\theta) = H', name: '局部度量 / Fisher 矩阵', desc: '衡量参数变化对概率分布（KL 散度）的二阶敏感度；本例高斯模型中恰好等于 Hessian $\\mathrm{diag}(1, 10)$。' },
+  { symbol: '\\lambda I', name: 'Tikhonov 阻尼项', desc: '防止 $F(\\theta)$ 奇异或条件数过大，同时在噪声高时平滑回退到保守步长。' },
+  { symbol: '\\nabla f(\\theta)', name: '欧氏梯度', desc: '损失函数对当前参数坐标的偏导向量 $(\\theta_1,\\, 10\\theta_2)^\\top$。' },
+]
+
+const ngDerivationSteps = computed(() => {
+  const eta = lr.value.toFixed(2)
+  const lam = damping.value.toFixed(2)
+  const s1 = (1 + damping.value).toFixed(2)
+  const s2 = (kappa + damping.value).toFixed(2)
+  const eff1 = (lr.value / (1 + damping.value)).toFixed(3)
+  const eff2 = (lr.value * kappa / (kappa + damping.value)).toFixed(3)
+  return [
+    {
+      title: '构造 KL 散度信任域目标',
+      tag: '几何动机',
+      tex: '\\Delta\\theta^\\star = \\arg\\min_{\\Delta\\theta}\\; \\nabla f(\\theta)^\\top \\Delta\\theta + \\frac{1}{2\\eta}\\, D_{\\mathrm{KL}}\\big(p_{\\theta} \\parallel p_{\\theta+\\Delta\\theta}\\big)',
+      note: '普通梯度下降默认使用欧氏球 $\\|\\Delta\\theta\\|_2^2$ 限制步长；自然梯度改用概率分布空间的距离 $D_{\\mathrm{KL}}$ 衡量更新幅度。',
+      why: '欧氏距离依赖参数化方式（把 $\\theta_2$ 放大 10 倍就会改变最速下降方向），而 KL 散度只看分布本身的变化，具有局部重参数化不变性。',
+    },
+    {
+      title: '对 KL 散度做二阶泰勒展开',
+      tag: 'Fisher 度量',
+      tex: 'D_{\\mathrm{KL}}(p_{\\theta} \\parallel p_{\\theta+\\Delta\\theta}) \\approx \\frac{1}{2}\\, \\Delta\\theta^\\top F(\\theta)\\, \\Delta\\theta, \\qquad F_{ij}(\\theta) = \\mathbb{E}_{x\\sim p_\\theta}\\!\\left[\\frac{\\partial \\log p_\\theta}{\\partial \\theta_i}\\frac{\\partial \\log p_\\theta}{\\partial \\theta_j}\\right]',
+      note: '零阶项与一阶项在 $\\Delta\\theta = 0$ 处均为 $0$，因此主导曲率由 Fisher 信息矩阵 $F(\\theta)$ 给出。',
+      why: '因为 $\\mathbb{E}[\\nabla \\log p_\\theta] = \\int \\nabla p_\\theta\\,dx = \\nabla 1 = 0$，一阶项自动消去；二阶项的期望负对数 Hessian 即为 Fisher 矩阵。',
+    },
+    {
+      title: '加入阻尼 λI 并求闭式驻点',
+      tag: '线性求逆',
+      tex: '\\nabla_{\\Delta\\theta}\\!\\left[g^\\top \\Delta\\theta + \\frac{1}{2\\eta}\\Delta\\theta^\\top (F + \\lambda I)\\Delta\\theta\\right] = 0 \\;\\Longrightarrow\\; \\Delta\\theta^\\star = -\\eta\\,(F + \\lambda I)^{-1} g',
+      note: '令关于 $\\Delta\\theta$ 的一阶导数为零，得到带 Tikhonov 正则化的自然梯度更新方程 $(F + \\lambda I)\\Delta\\theta = -\\eta g$。',
+      why: '当 $\\lambda \\to 0$ 时还原为纯自然梯度；当 $\\lambda \\gg \\|F\\|$ 时方向趋近普通梯度，但等效步长缩小为 $\\eta / \\lambda$。',
+    },
+    {
+      title: '代入当前滑块参数（实时数值展开）',
+      tag: '当前数值',
+      tex: `\\begin{aligned} \\theta_1^{(t+1)} &= \\theta_1^{(t)} - \\frac{${eta}}{${s1}}\\,\\theta_1^{(t)} = (1 - ${eff1})\\,\\theta_1^{(t)} \\\\[4pt] \\theta_2^{(t+1)} &= \\theta_2^{(t)} - \\frac{${eta} \\cdot ${kappa}}{${s2}}\\,\\theta_2^{(t)} = (1 - ${eff2})\\,\\theta_2^{(t)} \\end{aligned}`,
+      note: `当前 $\\eta = ${eta},\\; \\lambda = ${lam}$ 时，平缓方向 $\\theta_1$ 每步衰减因子为 $${eff1}$，陡峭方向 $\\theta_2$ 每步衰减因子为 $${eff2}$——两条轴的收敛速率被拉齐，不再受 $10\\times$ 曲率掣肘。`,
+    },
+  ]
+})
 </script>
 
 # 自然梯度一定更快吗？二维二次山谷直觉
@@ -70,9 +115,15 @@ $$
 - **普通梯度下降（橙色）**：**{{ gdLabel }}**（陡方向每步乘以 $1-10\eta$；$\eta=0.20$ 时等幅振荡，再大就发散）。
 - **曲率校正 / 自然梯度（蓝色）**：**{{ ngLabel }}**（两个方向的梯度分别除以 $1+\lambda$ 和 $10+\lambda$）。
 
-达标指首次满足 $f < 0.01$。最多计算 28 步，图中只显示视窗内的轨迹，损失按实际坐标计算。蓝线的更新式为：
+达标指首次满足 $f < 0.01$。最多计算 28 步，图中只显示视窗内的轨迹，损失按实际坐标计算。蓝线的更新式如下（默认保持精简，点 **展开推导** 或 **放大** 可查看逐步推导与当前滑块数值展开）：
 
-<katex-math :tex="liveEquation" display />
+<math-expand
+  title="自然梯度更新式 · 可展开逐步推导（随滑块实时联动）"
+  :tex="liveEquation"
+  :terms="ngTerms"
+  :steps="ngDerivationSteps"
+  takeaway="要点：自然梯度不是凭空改写学习率，而是用 $(F + \lambda I)^{-1}$ 先把各方向曲率拉平再前进；放大查看时会自动展开完整推导。"
+/>
 
 <div class="figure-block widget-frame" data-visual="widget" data-zoomable="true">
   <div style="display:flex;gap:22px;flex-wrap:wrap;align-items:center;margin-bottom:14px;font-size:0.86rem;color:var(--text-muted)">

@@ -40,7 +40,7 @@
     if (node.nodeType !== 1) return '';
     var el = node;
 
-    if (el.matches('.heading-anchor, .code-copy-btn, .code-lang, .visual-toolbar, .callout-icon, .mermaid, .vue-island, .html-embed, script, style, template')) {
+    if (el.matches('.heading-anchor, .code-copy-btn, .code-lang, .visual-toolbar, .callout-icon, .mermaid, .vue-island, .html-embed, .math-expand-head, .math-expand-body, script, style, template')) {
       return '';
     }
 

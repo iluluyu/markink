@@ -14,12 +14,47 @@ $$
 L(\theta) = \langle 0 | U^\dagger(\theta)\, O\, U(\theta) | 0 \rangle, \qquad \theta \in \mathbb{R}^d
 $$
 
-参数更新采用自然梯度与标准一阶方法对比，Fisher 信息矩阵元素记作 $F_{ij}(\theta)$：
+参数更新采用自然梯度与标准一阶方法对比，Fisher 信息矩阵元素记作 $F_{ij}(\theta)$（点击下方公式卡片的 **展开推导** 或 **放大** 查看参数移位法则的完整展开计算）：
 
-\begin{align}
-g_i(\theta) &= \frac{\partial L(\theta)}{\partial \theta_i} = \frac{1}{2}\big[L(\theta + \tfrac{\pi}{2} e_i) - L(\theta - \tfrac{\pi}{2} e_i)\big] \\
-\theta^{(t+1)} &= \theta^{(t)} - \eta \, \big(F(\theta^{(t)}) + \lambda I\big)^{-1} g(\theta^{(t)})
-\end{align}
+```math-expand
+{
+  "title": "参数移位法则（Parameter-Shift Rule）与自然梯度更新",
+  "tex": "g_i(\\theta) = \\frac{\\partial L(\\theta)}{\\partial \\theta_i} = \\frac{1}{2}\\Big[L\\big(\\theta + \\tfrac{\\pi}{2} e_i\\big) - L\\big(\\theta - \\tfrac{\\pi}{2} e_i\\big)\\Big]",
+  "terms": [
+    { "symbol": "U_i(\\theta_i)", "name": "单参数旋转门", "desc": "形如 $e^{-i\\frac{\\theta_i}{2} H_i}$，其中生成元满足 $H_i^2 = I$（如泡利算符）。" },
+    { "symbol": "O", "name": "厄米观测量", "desc": "对应待求基态能量的哈密顿量，目标函数为 $L(\\theta)=\\langle 0|U^\\dagger O U|0\\rangle$。" },
+    { "symbol": "F_{ij}(\\theta)", "name": "量子 Fisher 度量", "desc": "衡量量子态流形上的 Fubini-Study 距离，用于对梯度做自然梯度预条件。" }
+  ],
+  "steps": [
+    {
+      "title": "隔离第 i 个含参旋转门",
+      "tag": "线路分解",
+      "tex": "L(\\theta_i) = \\langle \\psi |\\, U_i^\\dagger(\\theta_i)\\, \\tilde{O}\\, U_i(\\theta_i) \\,| \\psi \\rangle, \\qquad U_i(\\theta_i) = e^{-i\\frac{\\theta_i}{2} H_i}",
+      "note": "把第 $i$ 个旋转门之前的状态吸收为 $|\\psi\\rangle$，把之后的线路与观测量吸收为有效观测量 $\\tilde{O}$。"
+    },
+    {
+      "title": "对旋转门直接求导",
+      "tag": "对易子形式",
+      "tex": "\\frac{\\partial L}{\\partial \\theta_i} = \\frac{i}{2}\\langle \\psi |\\, U_i^\\dagger(\\theta_i)\\, [H_i, \\tilde{O}]\\, U_i(\\theta_i) \\,| \\psi \\rangle",
+      "note": "利用 $\\partial_{\\theta_i} U_i = -\\frac{i}{2} H_i U_i$ 与乘积求导法则，梯度化为生成元 $H_i$ 与 $\\tilde{O}$ 的对易子期望。"
+    },
+    {
+      "title": "利用 H² = I 的欧拉恒等式展开 ±π/2 移位",
+      "tag": "精确恒等式",
+      "tex": "U_i\\!\\left(\\pm\\frac{\\pi}{2}\\right) = \\frac{1}{\\sqrt{2}}(I \\mp i H_i) \\;\\Longrightarrow\\; U_i^\\dagger\\!\\left(+\\tfrac{\\pi}{2}\\right)\\tilde{O}U_i\\!\\left(+\\tfrac{\\pi}{2}\\right) - U_i^\\dagger\\!\\left(-\\tfrac{\\pi}{2}\\right)\\tilde{O}U_i\\!\\left(-\\tfrac{\\pi}{2}\\right) = i[H_i, \\tilde{O}]",
+      "note": "交叉项正好相减得到 $i[H_i, \\tilde{O}]$，两边同除以 $2$ 即得精确解析梯度，完全没有有限差分截断误差。",
+      "why": "核心条件是 $H_i$ 仅有 $\\pm 1$ 两个本征值（$H_i^2 = I$）。因此 $L(\\theta_i)$ 是 $\\theta_i$ 的纯一阶三角多项式 $a + b\\cos\\theta_i + c\\sin\\theta_i$，其导数严格等于 $\\frac{1}{2}[L(\\theta_i+\\frac{\\pi}{2}) - L(\\theta_i-\\frac{\\pi}{2})]$。"
+    },
+    {
+      "title": "结合量子自然梯度预条件更新",
+      "tag": "参数更新",
+      "tex": "\\theta^{(t+1)} = \\theta^{(t)} - \\eta\\,\\big(F(\\theta^{(t)}) + \\lambda I\\big)^{-1} g(\\theta^{(t)})",
+      "note": "将移位测得的梯度 $g(\\theta)$ 乘以正则化后的 Fisher 度量逆矩阵，完成一步流形最速下降。"
+    }
+  ],
+  "takeaway": "参数移位法用两次 $\\pm\\frac{\\pi}{2}$ 大步长硬件测量替代小步长数值差分，在高采样噪声下依然保持无偏精确梯度。"
+}
+```
 
 注意：文本中的价格表述如 $5 或 $10 不会被误识别为公式，而含下标的行内公式 $a_i + b_j = c_{i,j}$ 也不会被 Markdown 斜体规则破坏。
 

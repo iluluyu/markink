@@ -36,7 +36,7 @@ const CALLOUT_TYPES = {
   question: { label: "思考", icon: "M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3m.08 4h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" },
 };
 
-const VUE_DIRECTIVE_RE = /(?:\s(?:v-[\w-]+|[@:][\w-]+)(?:[.:][\w-]+)*(?=\s*=|\s|\/?>)|<katex-math\b)/i;
+const VUE_DIRECTIVE_RE = /(?:\s(?:v-[\w-]+|[@:][\w-]+)(?:[.:][\w-]+)*(?=\s*=|\s|\/?>)|<(?:katex-math|math-expand)\b)/i;
 const OPEN_TAG = /^<[a-z][\w:-]*(?:\s+[^\s"'<>\/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>/i;
 const CONDITIONAL = /\sv-(?:if|else-if|else)(?=\s|=|>)/i;
 
@@ -48,7 +48,8 @@ const MEDIA_EMBED_EXT_RE = /\.(png|jpe?g|gif|webp|svg)$/i;
 function hasVueDirective(html) {
   if (!VUE_DIRECTIVE_RE.test(html)) return false;
   for (const node of htmlElements(html)) {
-    if (node.tag.toLowerCase() === "katex-math" || node.props.some(p => p.type === NodeTypes.DIRECTIVE)) return true;
+    const tag = node.tag.toLowerCase();
+    if (tag === "katex-math" || tag === "math-expand" || node.props.some(p => p.type === NodeTypes.DIRECTIVE)) return true;
   }
   return false;
 }
@@ -595,7 +596,7 @@ export function renderMarkdown(source, options = {}) {
           continue;
         }
         if (hasVueDirective(token.content)) hasDocumentVue = true;
-        if (/<katex-math\b/i.test(token.content)) {
+        if (/<(?:katex-math|math-expand)\b/i.test(token.content)) {
           hasDocumentVue = true;
           hasReactiveKatex = true;
         }
@@ -605,7 +606,7 @@ export function renderMarkdown(source, options = {}) {
         for (const child of token.children) {
           if (child.type === "html_inline") {
             if (hasVueDirective(child.content)) hasDocumentVue = true;
-            if (/<katex-math\b/i.test(child.content)) {
+            if (/<(?:katex-math|math-expand)\b/i.test(child.content)) {
               hasDocumentVue = true;
               hasReactiveKatex = true;
             }
@@ -675,7 +676,9 @@ export function renderMarkdown(source, options = {}) {
       if (token.meta?.consumedMetaBlock) return "";
       let html = base(tokens, idx, ...args);
       if (type === "html_block") {
-        html = html.replace(/<katex-math\b([^>]*?)\s*\/>/gi, "<katex-math$1></katex-math>");
+        html = html
+          .replace(/<katex-math\b([^>]*?)\s*\/>/gi, "<katex-math$1></katex-math>")
+          .replace(/<math-expand\b([^>]*?)\s*\/>/gi, "<math-expand$1></math-expand>");
       }
       const attrs = anchorAttrs(token);
       if (type === "code_block") {
@@ -691,7 +694,9 @@ export function renderMarkdown(source, options = {}) {
   }
   const baseHtmlInline = md.renderer.rules.html_inline || ((tokens, idx) => tokens[idx].content);
   md.renderer.rules.html_inline = (tokens, idx, ...args) =>
-    baseHtmlInline(tokens, idx, ...args).replace(/<katex-math\b([^>]*?)\s*\/>/gi, "<katex-math$1></katex-math>");
+    baseHtmlInline(tokens, idx, ...args)
+      .replace(/<katex-math\b([^>]*?)\s*\/>/gi, "<katex-math$1></katex-math>")
+      .replace(/<math-expand\b([^>]*?)\s*\/>/gi, "<math-expand$1></math-expand>");
 
   // Code fences: mermaid, chart, svg, vue, html-live, and highlight.js
   md.renderer.rules.fence = (tokens, idx) => {
@@ -734,10 +739,24 @@ export function renderMarkdown(source, options = {}) {
       try {
         const cfg = escapeHtml(JSON.stringify(compileVueSfc(code)));
         hasVueIslands = true;
-        if (/<katex-math\b|\brenderKatex\b|\bkatexHtml\b/i.test(code)) hasReactiveKatex = true;
+        if (/<(?:katex-math|math-expand)\b|\brenderKatex\b|\bkatexHtml\b/i.test(code)) hasReactiveKatex = true;
         return `<div class="figure-block widget-frame vue-island" data-visual="widget" data-zoomable="true" data-vue-island="${cfg}"${attrs} v-pre><div class="vue-island-mount"></div></div>\n`;
       } catch (err) {
         return `<div class="widget-error"${attrs} v-pre>Vue 组件错误：${escapeHtml(err.message)}</div>\n`;
+      }
+    }
+
+    if ((lang === "math-expand" || lang === "derivation") && !showAsCode) {
+      try {
+        const parsed = JSON.parse(code);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error("Expected a JSON object with tex/steps.");
+        }
+        hasVueIslands = true;
+        hasReactiveKatex = true;
+        return `<div class="math-expand-host" data-math-expand="${escapeAttr(JSON.stringify(parsed))}"${attrs} v-pre></div>\n`;
+      } catch (err) {
+        return `<div class="widget-error"${attrs} v-pre><strong>MathExpand JSON error:</strong> ${escapeHtml(err.message)}<pre><code>${escapeHtml(code)}</code></pre></div>\n`;
       }
     }
 

@@ -50,22 +50,265 @@
     return function (props, ctx) { return runner(window.Vue, katexHelper, props, ctx); };
   }
 
+  function escapeHtmlInline(s) {
+    return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function renderKatexTex(tex, display) {
+    if (typeof katex === 'undefined') return escapeHtmlInline(tex || '');
+    try {
+      return katex.renderToString(String(tex || ''), {
+        displayMode: Boolean(display),
+        throwOnError: false,
+        strict: false,
+        trust: true,
+      });
+    } catch (_) {
+      return '<span class="math-error">' + escapeHtmlInline(tex || '') + '</span>';
+    }
+  }
+
+  // Safely render plain prose with inline $...$ KaTeX math, `code`, and **bold** inside <math-expand>.
+  function renderRichMathText(raw) {
+    var src = String(raw || '');
+    if (!src) return '';
+    var tokens = [];
+    var out = src.replace(/\\\$/g, function () {
+      tokens.push('$');
+      return '\u0000T' + (tokens.length - 1) + '\u0000';
+    }).replace(/\$([^$\n]+?)\$/g, function (full, expr) {
+      var trimmed = expr.trim();
+      if (!trimmed) return full;
+      tokens.push('<span class="math-inline">' + renderKatexTex(trimmed, false) + '</span>');
+      return '\u0000T' + (tokens.length - 1) + '\u0000';
+    }).replace(/`([^`\n]+)`/g, function (_full, code) {
+      tokens.push('<code>' + escapeHtmlInline(code) + '</code>');
+      return '\u0000T' + (tokens.length - 1) + '\u0000';
+    });
+    out = escapeHtmlInline(out).replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    return out.replace(/\u0000T(\d+)\u0000/g, function (_m, idx) { return tokens[Number(idx)] || ''; });
+  }
+
+  var MathExpandComponent = {
+    name: 'MathExpand',
+    props: {
+      title: { type: String, default: '' },
+      tex: { type: String, default: '' },
+      summary: { type: String, default: '' },
+      steps: { type: Array, default: function () { return []; } },
+      terms: { type: Array, default: function () { return []; } },
+      takeaway: { type: String, default: '' },
+      defaultOpen: { type: Boolean, default: false },
+      defaultMode: { type: String, default: 'steps' },
+    },
+    data: function () {
+      return {
+        expanded: Boolean(this.defaultOpen),
+        mode: this.defaultMode === 'all' ? 'all' : 'steps',
+        stepIndex: 0,
+        openWhy: Object.create(null),
+        copiedKey: '',
+        inLightbox: false,
+        wasOpenBeforeLightbox: false,
+        userToggledInLightbox: false,
+      };
+    },
+    computed: {
+      mainTex: function () {
+        return this.tex || this.summary || '';
+      },
+      mainHtml: function () {
+        return renderKatexTex(this.mainTex, true);
+      },
+      safeSteps: function () {
+        return Array.isArray(this.steps) ? this.steps.filter(Boolean) : [];
+      },
+      safeTerms: function () {
+        return Array.isArray(this.terms) ? this.terms.filter(Boolean) : [];
+      },
+      hasDetails: function () {
+        return this.safeSteps.length > 0 || this.safeTerms.length > 0 || Boolean(this.takeaway);
+      },
+      activeStep: function () {
+        if (!this.safeSteps.length) return null;
+        var idx = Math.max(0, Math.min(this.stepIndex, this.safeSteps.length - 1));
+        return this.safeSteps[idx];
+      },
+      expandLabel: function () {
+        if (this.expanded) return '收起推导';
+        if (this.safeSteps.length) return '展开推导 · ' + this.safeSteps.length + ' 步';
+        if (this.safeTerms.length) return '符号拆解 · ' + this.safeTerms.length + ' 项';
+        return '查看细节';
+      },
+    },
+    watch: {
+      steps: function (list) {
+        if (Array.isArray(list) && this.stepIndex >= list.length) {
+          this.stepIndex = Math.max(0, list.length - 1);
+        }
+      },
+    },
+    mounted: function () {
+      var self = this;
+      this._onLbEnter = function () {
+        self.wasOpenBeforeLightbox = self.expanded;
+        self.userToggledInLightbox = false;
+        self.inLightbox = true;
+        if (!self.expanded && self.hasDetails) {
+          self.expanded = true;
+          if (!self.safeSteps.length && self.safeTerms.length) self.mode = 'terms';
+        }
+        self.$nextTick(function () {
+          if (app.fitLightbox) app.fitLightbox();
+        });
+      };
+      this._onLbLeave = function () {
+        self.inLightbox = false;
+        if (!self.wasOpenBeforeLightbox && !self.userToggledInLightbox) {
+          self.expanded = false;
+        }
+      };
+      if (this.$el && this.$el.addEventListener) {
+        this.$el.addEventListener('markink:lightbox-enter', this._onLbEnter);
+        this.$el.addEventListener('markink:lightbox-leave', this._onLbLeave);
+      }
+    },
+    beforeUnmount: function () {
+      if (this.$el && this.$el.removeEventListener) {
+        this.$el.removeEventListener('markink:lightbox-enter', this._onLbEnter);
+        this.$el.removeEventListener('markink:lightbox-leave', this._onLbLeave);
+      }
+    },
+    methods: {
+      renderTex: function (tex, display) { return renderKatexTex(tex, display); },
+      renderRich: function (txt) { return renderRichMathText(txt); },
+      toggleExpand: function () {
+        this.expanded = !this.expanded;
+        if (this.inLightbox) this.userToggledInLightbox = true;
+        if (this.expanded && !this.safeSteps.length && this.safeTerms.length) this.mode = 'terms';
+        this.$nextTick(function () {
+          if (this.inLightbox && app.fitLightbox) app.fitLightbox();
+          if (app.syncCanvasStage) app.syncCanvasStage();
+          document.dispatchEvent(new Event('preview:geometry'));
+        });
+      },
+      openZoom: function () {
+        if (app.openLightbox && this.$el) app.openLightbox(this.$el);
+      },
+      selectStep: function (idx) {
+        if (!this.safeSteps.length) return;
+        this.stepIndex = Math.max(0, Math.min(idx, this.safeSteps.length - 1));
+      },
+      toggleWhy: function (idx) {
+        this.openWhy[idx] = !this.openWhy[idx];
+      },
+      copyLatex: function (tex, key) {
+        var self = this;
+        if (!tex || !app.copyText) return;
+        app.copyText('$$\n' + String(tex).trim() + '\n$$').then(function () {
+          self.copiedKey = key;
+          setTimeout(function () { if (self.copiedKey === key) self.copiedKey = ''; }, 1400);
+        });
+      },
+    },
+    template:
+      '<section class="figure-block widget-frame math-expand-card" :class="{ \'is-expanded\': expanded, \'lightbox-promoted-widget\': inLightbox }" data-visual="widget" data-zoomable="true" data-custom-toolbar="true" :data-tex="mainTex">' +
+        '<header class="math-expand-head">' +
+          '<div class="math-expand-title-wrap">' +
+            '<span class="math-expand-badge" aria-hidden="true">∑</span>' +
+            '<span class="math-expand-title">{{ title || "公式推导" }}</span>' +
+          '</div>' +
+          '<div class="math-expand-actions">' +
+            '<button v-if="mainTex" type="button" class="math-expand-btn" :class="{ copied: copiedKey === \'main\' }" @click.stop="copyLatex(mainTex, \'main\')" title="复制主公式 LaTeX">{{ copiedKey === \'main\' ? \'已复制\' : \'复制\' }}</button>' +
+            '<button v-if="hasDetails" type="button" class="math-expand-btn math-expand-toggle" :aria-expanded="String(expanded)" @click.stop="toggleExpand">' +
+              '<span>{{ expandLabel }}</span>' +
+              '<svg class="math-expand-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg>' +
+            '</button>' +
+            '<button v-if="!inLightbox" type="button" class="math-expand-btn math-expand-zoom-btn" @click.stop="openZoom" title="放大并展开详细推导" aria-label="放大并展开详细推导">' +
+              '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9 7M2.5 13.5 7 9"/></svg>' +
+            '</button>' +
+          '</div>' +
+        '</header>' +
+        '<div v-if="mainTex" class="math-expand-main" data-math-display="true" :data-tex="mainTex">' +
+          '<div class="math-katex-body" v-html="mainHtml"></div>' +
+        '</div>' +
+        '<div v-if="expanded && hasDetails" class="math-expand-body">' +
+          '<div class="math-expand-toolbar">' +
+            '<div class="math-expand-tabs" role="tablist">' +
+              '<button v-if="safeSteps.length" type="button" role="tab" :aria-selected="String(mode === \'steps\')" :class="{ active: mode === \'steps\' }" @click="mode = \'steps\'">逐步推导</button>' +
+              '<button v-if="safeSteps.length > 1" type="button" role="tab" :aria-selected="String(mode === \'all\')" :class="{ active: mode === \'all\' }" @click="mode = \'all\'">全部展开</button>' +
+              '<button v-if="safeTerms.length" type="button" role="tab" :aria-selected="String(mode === \'terms\')" :class="{ active: mode === \'terms\' }" @click="mode = \'terms\'">符号拆解 ({{ safeTerms.length }})</button>' +
+            '</div>' +
+            '<span v-if="mode === \'steps\' && safeSteps.length" class="math-expand-counter">第 {{ stepIndex + 1 }} / {{ safeSteps.length }} 步</span>' +
+          '</div>' +
+          '<div v-if="mode === \'steps\' && activeStep" class="math-expand-stepper">' +
+            '<div v-if="safeSteps.length > 1" class="math-expand-pills">' +
+              '<button v-for="(st, i) in safeSteps" :key="i" type="button" class="math-step-pill" :class="{ active: i === stepIndex }" @click="selectStep(i)">' +
+                '<span class="math-step-num">{{ i + 1 }}</span>' +
+                '<span v-if="st.title" class="math-step-pill-label">{{ st.title }}</span>' +
+              '</button>' +
+            '</div>' +
+            '<div class="math-step-card">' +
+              '<div class="math-step-card-head">' +
+                '<div class="math-step-card-title">' +
+                  '<span class="math-step-index">Step {{ stepIndex + 1 }}</span>' +
+                  '<span v-if="activeStep.title">{{ activeStep.title }}</span>' +
+                  '<span v-if="activeStep.tag" class="math-step-tag">{{ activeStep.tag }}</span>' +
+                '</div>' +
+                '<button v-if="activeStep.tex" type="button" class="math-expand-btn" :class="{ copied: copiedKey === \'s-\' + stepIndex }" @click="copyLatex(activeStep.tex, \'s-\' + stepIndex)">{{ copiedKey === \'s-\' + stepIndex ? \'已复制\' : \'复制 LaTeX\' }}</button>' +
+              '</div>' +
+              '<div v-if="activeStep.tex" class="math-step-eq" v-html="renderTex(activeStep.tex, true)"></div>' +
+              '<p v-if="activeStep.note" class="math-step-note" v-html="renderRich(activeStep.note)"></p>' +
+              '<div v-if="activeStep.why" class="math-step-why-wrap">' +
+                '<button type="button" class="math-step-why-btn" :aria-expanded="String(Boolean(openWhy[stepIndex]))" @click="toggleWhy(stepIndex)">{{ openWhy[stepIndex] ? \'收起细节推导\' : \'为什么这一步成立？\' }}</button>' +
+                '<p v-if="openWhy[stepIndex]" class="math-step-why" v-html="renderRich(activeStep.why)"></p>' +
+              '</div>' +
+            '</div>' +
+            '<div v-if="safeSteps.length > 1" class="math-step-nav">' +
+              '<button type="button" class="math-expand-btn" :disabled="stepIndex <= 0" @click="selectStep(stepIndex - 1)">← 上一步</button>' +
+              '<button type="button" class="math-expand-btn" :disabled="stepIndex >= safeSteps.length - 1" @click="selectStep(stepIndex + 1)">下一步 →</button>' +
+            '</div>' +
+          '</div>' +
+          '<ol v-if="mode === \'all\' && safeSteps.length" class="math-expand-timeline">' +
+            '<li v-for="(st, i) in safeSteps" :key="i" class="math-timeline-item">' +
+              '<span class="math-timeline-dot">{{ i + 1 }}</span>' +
+              '<div class="math-step-card">' +
+                '<div class="math-step-card-head">' +
+                  '<div class="math-step-card-title">' +
+                    '<span v-if="st.title">{{ st.title }}</span>' +
+                    '<span v-if="st.tag" class="math-step-tag">{{ st.tag }}</span>' +
+                  '</div>' +
+                  '<button v-if="st.tex" type="button" class="math-expand-btn" :class="{ copied: copiedKey === \'a-\' + i }" @click="copyLatex(st.tex, \'a-\' + i)">{{ copiedKey === \'a-\' + i ? \'已复制\' : \'复制\' }}</button>' +
+                '</div>' +
+                '<div v-if="st.tex" class="math-step-eq" v-html="renderTex(st.tex, true)"></div>' +
+                '<p v-if="st.note" class="math-step-note" v-html="renderRich(st.note)"></p>' +
+                '<div v-if="st.why" class="math-step-why-wrap">' +
+                  '<button type="button" class="math-step-why-btn" :aria-expanded="String(Boolean(openWhy[i]))" @click="toggleWhy(i)">{{ openWhy[i] ? \'收起细节\' : \'细节说明\' }}</button>' +
+                  '<p v-if="openWhy[i]" class="math-step-why" v-html="renderRich(st.why)"></p>' +
+                '</div>' +
+              '</div>' +
+            '</li>' +
+          '</ol>' +
+          '<div v-if="mode === \'terms\' && safeTerms.length" class="math-terms-grid">' +
+            '<div v-for="(t, i) in safeTerms" :key="i" class="math-term-card">' +
+              '<div class="math-term-head">' +
+                '<span class="math-term-sym" v-html="renderTex(t.symbol, false)"></span>' +
+                '<span v-if="t.name" class="math-term-name">{{ t.name }}</span>' +
+              '</div>' +
+              '<p v-if="t.desc" class="math-term-desc" v-html="renderRich(t.desc)"></p>' +
+            '</div>' +
+          '</div>' +
+          '<div v-if="takeaway" class="math-expand-takeaway" v-html="renderRich(takeaway)"></div>' +
+        '</div>' +
+      '</section>',
+  };
+
   function registerVueHelpers(vueApp) {
     vueApp.component('KatexMath', {
       props: { tex: { type: String, default: '' }, display: { type: Boolean, default: false } },
       computed: {
         rendered: function () {
-          if (typeof katex === 'undefined') return String(this.tex || '');
-          try {
-            return katex.renderToString(String(this.tex || ''), {
-              displayMode: this.display,
-              throwOnError: false,
-              strict: false,
-              trust: true,
-            });
-          } catch (_) {
-            return '<span class="math-error">' + String(this.tex || '') + '</span>';
-          }
+          return renderKatexTex(this.tex, this.display);
         },
       },
       mounted: function () {
@@ -80,6 +323,7 @@
         '<div class="math-katex-body" v-html="rendered"></div>' +
         '</div>',
     });
+    vueApp.component('MathExpand', MathExpandComponent);
   }
 
   function injectPageStyles(styles, selectorPrefix) {
@@ -95,7 +339,7 @@
   }
 
   function attachToolbarToBox(box) {
-    if (!box || box.querySelector(':scope > .visual-toolbar')) return;
+    if (!box || box.dataset.customToolbar === 'true' || box.querySelector(':scope > .visual-toolbar')) return;
     var bar = document.createElement('div');
     bar.className = 'visual-toolbar';
     bar.setAttribute('aria-label', '视觉操作');
@@ -330,6 +574,18 @@
           mountEl.innerHTML = '<div class="widget-error">Vue 组件错误：' + String(err.message).replace(/</g, '&lt;') + '</div>';
         }
       });
+
+      // 2b. Mount declarative ```math-expand / ```derivation blocks without document-wide Vue compilation
+      root.querySelectorAll('.math-expand-host[data-math-expand]').forEach(function (host) {
+        try {
+          var props = JSON.parse(host.getAttribute('data-math-expand'));
+          var expandApp = window.Vue.createApp(MathExpandComponent, props);
+          expandApp.mount(host);
+          activeVueApps.push(expandApp);
+        } catch (err) {
+          host.innerHTML = '<div class="widget-error">公式展开组件错误：' + escapeHtmlInline(err.message) + '</div>';
+        }
+      });
     }
 
     // 3. Execute inline scripts ONLY on dynamic standalone page swap (initial HTML load already ran them once!)
@@ -359,31 +615,35 @@
       };
     }
 
-    function applyChartTheme(chart, colors) {
+    function applyChartTheme(chart, colors, explicitAuthored) {
       if (!chart || !chart.options) return;
-      var authored = chart._markinkAuthoredOptions || {};
-      if (authored.color == null) chart.options.color = colors.text;
+      var c = colors || getThemeColors();
+      var authored = explicitAuthored || chart._markinkAuthoredOptions || {};
+      if (authored.color == null) chart.options.color = c.text;
       if (chart.options.scales) {
         Object.keys(chart.options.scales).forEach(function (k) {
           var s = chart.options.scales[k];
           if (!s) return;
           var original = (authored.scales && authored.scales[k]) || {};
-          if (s.ticks && (!original.ticks || original.ticks.color == null)) s.ticks.color = colors.text;
-          if (s.grid && (!original.grid || original.grid.color == null)) s.grid.color = colors.grid;
-          if (s.border && (!original.border || original.border.color == null)) s.border.color = colors.grid;
-          if (s.title && (!original.title || original.title.color == null)) s.title.color = colors.text;
+          if (s.ticks && (!original.ticks || original.ticks.color == null)) s.ticks.color = c.text;
+          if (s.grid && (!original.grid || original.grid.color == null)) s.grid.color = c.grid;
+          if (s.border && (!original.border || original.border.color == null)) s.border.color = c.grid;
+          if (s.title && (!original.title || original.title.color == null)) s.title.color = c.text;
         });
       }
       var title = authored.plugins && authored.plugins.title;
       if (chart.options.plugins && chart.options.plugins.title && (!title || title.color == null)) {
-        chart.options.plugins.title.color = colors.main;
+        chart.options.plugins.title.color = c.main;
       }
       var labels = authored.plugins && authored.plugins.legend && authored.plugins.legend.labels;
       if (chart.options.plugins && chart.options.plugins.legend && chart.options.plugins.legend.labels &&
           (!labels || labels.color == null)) {
-        chart.options.plugins.legend.labels.color = colors.text;
+        chart.options.plugins.legend.labels.color = c.text;
       }
     }
+    app.applyChartTheme = function (chart, authored) {
+      applyChartTheme(chart, getThemeColors(), authored);
+    };
 
     if (typeof Chart !== 'undefined') {
       var colors = getThemeColors();

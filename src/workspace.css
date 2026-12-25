@@ -254,7 +254,10 @@ body.source-editor-dirty #source-save-btn:hover:not(:disabled) {
   transition: background-color 0.14s ease;
 }
 .doc-row-main:hover { background: var(--bg-hover); }
-.doc-row-main:has(> .doc-title[aria-current="page"]) { background: var(--bg-hover); }
+.doc-row-main:has(> .doc-title[aria-current="page"]) {
+  background: var(--bg-hover);
+  box-shadow: inset 2.5px 0 0 var(--accent);
+}
 .doc-title {
   flex: 1;
   min-width: 0;
@@ -269,7 +272,7 @@ body.source-editor-dirty #source-save-btn:hover:not(:disabled) {
   text-overflow: ellipsis;
   transition: color 0.12s ease;
 }
-.doc-title[aria-current="page"] { font-weight: 620; }
+.doc-title[aria-current="page"] { font-weight: 560; }
 .doc-title:hover,
 .doc-row-main:has([aria-current="page"]) .tree-toggle,
 .doc-row-main:has([aria-current="page"]):not(:has(+ .doc-branch .active)) .doc-title {
@@ -281,10 +284,17 @@ body.source-editor-dirty #source-save-btn:hover:not(:disabled) {
 }
 .doc-relation {
   flex: none;
-  padding: 1px 5px;
+  min-width: 30px;
+  text-align: center;
+  padding: 1px 4px;
   border-radius: 5px;
   background: var(--bg-subtle);
   line-height: 1.35;
+  transition: opacity 0.14s ease;
+}
+.doc-relation[data-empty="true"] {
+  opacity: 0;
+  pointer-events: none;
 }
 @keyframes doc-branch-in {
   from { opacity: 0; transform: translateY(-3px); }

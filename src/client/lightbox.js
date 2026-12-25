@@ -22,7 +22,9 @@
     py: 0,
     interactive: false,
     promoted: null,
+    placeholder: null,
     chart: null,
+    chartAuthored: null,
     prevFocus: null,
     savedScroll: null,
     inertNodes: [],
@@ -46,7 +48,23 @@
     state.y = 0;
     state.scale = 1;
     updateTransform();
-    if (state.promoted) return;
+    if (state.promoted) {
+      if (state.promoted.classList.contains('html-page-stage')) return;
+      requestAnimationFrame(function () {
+        if (!state.open || !state.promoted) return;
+        var el = state.promoted;
+        var sw = Math.max(240, window.innerWidth - 64);
+        var sh = Math.max(180, window.innerHeight - 136);
+        var cw = el.offsetWidth;
+        var ch = Math.min(el.scrollHeight || el.offsetHeight, sh);
+        if (cw > 0 && ch > 0) {
+          var fit = Math.min(sw / cw, sh / ch, 1.24);
+          state.scale = Math.max(0.25, Math.min(1.24, fit < 1 ? fit : Math.min(fit, 1.24)));
+          updateTransform();
+        }
+      });
+      return;
+    }
     requestAnimationFrame(function () {
       if (!state.open || state.promoted) return;
       var math = lbContent.querySelector('.katex-display');
@@ -63,7 +81,14 @@
   }
 
   window.addEventListener('resize', function () {
-    if (state.open && lbContent.querySelector('.katex-display')) fitLightbox();
+    if (state.open && (state.promoted || lbContent.querySelector('.katex-display'))) fitLightbox();
+  });
+
+  document.addEventListener('markink:theme', function () {
+    if (state.open && state.chart && app.applyChartTheme) {
+      app.applyChartTheme(state.chart, state.chartAuthored || {});
+      try { state.chart.update('none'); } catch (_) {}
+    }
   });
 
   function syncShield() {
@@ -130,6 +155,7 @@
     if (state.chart) {
       try { state.chart.destroy(); } catch (_) {}
       state.chart = null;
+      state.chartAuthored = null;
     }
 
     if (lbShield) {
@@ -146,15 +172,22 @@
 
     if (state.promoted) {
       var el = state.promoted;
+      el.dispatchEvent(new CustomEvent('markink:lightbox-leave'));
       if (supportsPopover && el.matches(':popover-open')) {
         try { el.hidePopover(); } catch (_) {}
       }
       if (el._mdHadPopover === false) el.removeAttribute('popover');
       el.classList.remove('lightbox-promoted-widget');
+      delete el.dataset.lightboxPromoted;
+      el.style.removeProperty('--lb-lock-width');
       el.style.removeProperty('--lb-x');
       el.style.removeProperty('--lb-y');
       el.style.removeProperty('--lb-scale');
       state.promoted = null;
+    }
+    if (state.placeholder) {
+      state.placeholder.remove();
+      state.placeholder = null;
     }
 
     if (supportsPopover && lightbox.matches(':popover-open')) {
@@ -211,10 +244,30 @@
     lbStage.classList.remove('interactive-mode');
 
     if (visualType === 'widget') {
+      // Lock the widget's exact pre-open layout width so promoting into Top Layer NEVER reflows
+      // its internal grid/flex controls, and insert a height placeholder to stop background jump.
+      var isFullHtml = target.classList.contains('html-page-stage');
+      var lockedWidth = Math.round(target.offsetWidth);
+      var lockedHeight = Math.round(target.offsetHeight);
+      if (!isFullHtml && lockedWidth > 0) {
+        target.style.setProperty('--lb-lock-width', lockedWidth + 'px');
+      }
+      if (target.parentNode && lockedHeight > 0) {
+        var ph = document.createElement('div');
+        ph.className = 'lightbox-placeholder';
+        ph.setAttribute('aria-hidden', 'true');
+        var cs = getComputedStyle(target);
+        ph.style.height = lockedHeight + 'px';
+        ph.style.marginTop = cs.marginTop;
+        ph.style.marginBottom = cs.marginBottom;
+        target.parentNode.insertBefore(ph, target);
+        state.placeholder = ph;
+      }
       // Promote widget IN PLACE into the Top Layer so iframes NEVER reload and state stays 100% intact!
       state.promoted = target;
       target._mdHadPopover = target.hasAttribute('popover');
       if (supportsPopover) target.setAttribute('popover', 'manual');
+      target.dataset.lightboxPromoted = 'true';
       target.classList.add('lightbox-promoted-widget');
       lbModeBtn.hidden = false;
       state.interactive = true;
@@ -224,14 +277,26 @@
     } else if (visualType === 'chart') {
       var srcCanvas = target.querySelector('canvas.md-chart');
       if (srcCanvas && typeof Chart !== 'undefined' && srcCanvas.getAttribute('data-chart')) {
+        var srcRect = srcCanvas.getBoundingClientRect();
+        var ratio = (srcRect.width > 0 && srcRect.height > 0) ? (srcRect.width / srcRect.height) : (16 / 9);
+        var maxW = Math.min(920, Math.round(window.innerWidth * 0.82));
+        var maxH = Math.min(560, Math.round(window.innerHeight * 0.68));
+        var boxW = Math.round(Math.min(maxW, maxH * ratio));
+        var boxH = Math.round(boxW / ratio);
         var wrap = document.createElement('div');
-        wrap.style.cssText = 'width:min(960px,82vw);height:min(560px,68vh);position:relative;';
+        wrap.style.cssText = 'width:' + boxW + 'px;height:' + boxH + 'px;position:relative;';
         var bigCanvas = document.createElement('canvas');
         wrap.appendChild(bigCanvas);
         lbContent.appendChild(wrap);
         try {
           var cfg = JSON.parse(srcCanvas.getAttribute('data-chart'));
+          var authoredOptions = JSON.parse(JSON.stringify(cfg.options || {}));
+          state.chartAuthored = authoredOptions;
           state.chart = new Chart(bigCanvas.getContext('2d'), cfg);
+          if (app.applyChartTheme) {
+            app.applyChartTheme(state.chart, authoredOptions);
+            state.chart.update('none');
+          }
         } catch (_) {
           var fallbackImg = document.createElement('img');
           fallbackImg.src = srcCanvas.toDataURL('image/png');
@@ -294,6 +359,9 @@
         try { state.promoted.showPopover(); } catch (_) {}
       }
       try { lbBar.showPopover(); } catch (_) {}
+    }
+    if (state.promoted) {
+      state.promoted.dispatchEvent(new CustomEvent('markink:lightbox-enter'));
     }
 
     fitLightbox();
@@ -423,5 +491,6 @@
 
   app.openLightbox = openLightbox;
   app.closeLightbox = closeLightbox;
+  app.fitLightbox = fitLightbox;
   app.isLightboxOpen = function () { return state.open; };
 })();

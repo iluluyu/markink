@@ -74,7 +74,7 @@ export function documentsContent(pages, index, hrefFor) {
       <div class="doc-row-main">
         ${disclosure(previewId, '展开或折叠 ' + page.title, true, 'doc-expand')}
         <a class="doc-title" href="${href}" data-page-idx="${i}"${current ? ' aria-current="page"' : ''} title="${escapeHtml(page.path || page.title)}">${escapeHtml(page.title)}</a>
-        <span class="doc-relation"${relation ? ` title="${relation[1]}"` : ' hidden'}>${relation?.[0] || ''}</span>
+        <span class="doc-relation" data-empty="${relation ? 'false' : 'true'}"${relation ? ` title="${relation[1]}"` : ' aria-hidden="true"'}>${relation?.[0] || ''}</span>
       </div>
       <div class="doc-branch" id="${previewId}">
         <div class="doc-outline toc-nav"${current ? ' id="toc-nav"' : ''}>
