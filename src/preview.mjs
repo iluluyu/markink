@@ -15,9 +15,9 @@ let cachedVersion = null;
 async function getPackageVersion() {
   if (cachedVersion) return cachedVersion;
   try {
-    cachedVersion = JSON.parse(await readFile(PKG_JSON_PATH, "utf8")).version || "0.1.0";
+    cachedVersion = JSON.parse(await readFile(PKG_JSON_PATH, "utf8")).version || "0.0.1";
   } catch {
-    cachedVersion = "0.1.0";
+    cachedVersion = "0.0.1";
   }
   return cachedVersion;
 }

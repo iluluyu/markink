@@ -1,6 +1,6 @@
 {
   "name": "markv-cli",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "description": "Offline-first interactive visual reading & human-AI review canvas for Markdown, Vue 3, SVG, HTML, KaTeX, Mermaid, and Chart.js",
   "license": "MIT",
   "type": "module",
