@@ -38,12 +38,25 @@
     document.getElementById(button.getAttribute('aria-controls')).hidden = !open;
   }
 
-  function activateDocument(idx) {
+  function activateDocument(idx, linksMatrix) {
     if (!docsNav) return;
-    var pages = window.__MD_PAGES__;
-    var out = new Set(pages[idx].links || []);
+    var docs = window.__MD_PAGES__ || window.__MD_DOCS__ || [];
+    var getLinks = function (i) {
+      if (linksMatrix && Array.isArray(linksMatrix[i])) return linksMatrix[i];
+      return (docs[i] && docs[i].links) || [];
+    };
+    var out = new Set(getLinks(idx));
+    var rows = docsNav.querySelectorAll('.doc-row');
+    var targetRow = rows[idx];
+    var scroller = sidebar ? sidebar.querySelector('.toc-scroll') : null;
+    var beforeTop = targetRow && scroller ? targetRow.getBoundingClientRect().top : null;
+
     docsNav.querySelector('#toc-nav')?.removeAttribute('id');
-    docsNav.querySelectorAll('.doc-row').forEach(function (row, i) {
+    docsNav.querySelectorAll('.toc-link.active').forEach(function (a) {
+      a.classList.remove('active');
+      a.removeAttribute('aria-current');
+    });
+    rows.forEach(function (row, i) {
       var title = row.querySelector('.doc-title');
       var current = i === idx;
       if (current) {
@@ -56,12 +69,26 @@
       }
       var preview = row.querySelector('.doc-preview');
       if (preview) preview.hidden = current;
-      var incoming = pages[i].links.includes(idx);
+      var incoming = getLinks(i).includes(idx);
       var relation = row.querySelector('.doc-relation');
-      relation.hidden = !incoming && !out.has(i);
-      relation.textContent = relation.hidden ? '' : incoming ? (out.has(i) ? '双向' : '反链') : '出链';
-      relation.title = incoming ? (out.has(i) ? '两份文档互相链接' : '这份文档链接到当前页') : '当前文档链接到这里';
+      if (relation) {
+        relation.hidden = !incoming && !out.has(i);
+        relation.textContent = relation.hidden ? '' : incoming ? (out.has(i) ? '双向' : '反链') : '出链';
+        relation.title = incoming ? (out.has(i) ? '两份文档互相链接' : '这份文档链接到当前页') : '当前文档链接到这里';
+      }
     });
+
+    // Keep the clicked row visually anchored instead of jumping when sibling branches toggle.
+    if (targetRow && scroller && beforeTop !== null) {
+      var afterTop = targetRow.getBoundingClientRect().top;
+      if (Math.abs(afterTop - beforeTop) > 1) {
+        scroller.scrollTop += afterTop - beforeTop;
+      }
+      var rowRect = targetRow.querySelector('.doc-row-main').getBoundingClientRect();
+      var viewRect = scroller.getBoundingClientRect();
+      if (rowRect.top < viewRect.top) scroller.scrollTop += rowRect.top - viewRect.top - 8;
+      else if (rowRect.bottom > viewRect.bottom) scroller.scrollTop += rowRect.bottom - viewRect.bottom + 8;
+    }
   }
 
   // ---- Sidebar & Right Rail (Default reading-first: empty rail stays quietly tucked on desktop!) ----
@@ -411,6 +438,32 @@
   }
 
   // ---- Multi-page Navigation + Post-Visual Anchor Stabilization ----
+  var loadedVendorScripts = Object.create(null);
+  function loadScriptOnce(src) {
+    if (loadedVendorScripts[src]) return loadedVendorScripts[src];
+    loadedVendorScripts[src] = new Promise(function (resolve, reject) {
+      var s = document.createElement('script');
+      s.src = src;
+      s.onload = resolve;
+      s.onerror = function () {
+        delete loadedVendorScripts[src];
+        reject(new Error('Failed to load ' + src));
+      };
+      document.body.appendChild(s);
+    });
+    return loadedVendorScripts[src];
+  }
+
+  function ensureVendorScripts(needs) {
+    if (!needs) return Promise.resolve();
+    var tasks = [];
+    if (needs.vue && typeof window.Vue === 'undefined') tasks.push(loadScriptOnce('/_preview-assets/vue.global.prod.js'));
+    if (needs.katexJs && typeof window.katex === 'undefined') tasks.push(loadScriptOnce('/_preview-assets/katex/katex.min.js'));
+    if (needs.mermaid && typeof window.mermaid === 'undefined') tasks.push(loadScriptOnce('/_preview-assets/mermaid.min.js'));
+    if (needs.chart && typeof window.Chart === 'undefined') tasks.push(loadScriptOnce('/_preview-assets/chart.umd.min.js'));
+    return tasks.length ? Promise.all(tasks) : Promise.resolve();
+  }
+
   function scrollToAnchor(hash) {
     if (!hash) return;
     var target;
@@ -419,6 +472,44 @@
     var clearance = 72;
     var top = target.getBoundingClientRect().top + window.scrollY - clearance;
     window.scrollTo(0, Math.max(0, top));
+  }
+
+  function syncChromeForPage(idx, title, hrefFor) {
+    if (title) {
+      document.title = title;
+      var titleEl = document.getElementById('topbar-title');
+      if (titleEl) titleEl.textContent = title;
+      if (pickerTrigger) pickerTrigger.setAttribute('aria-label', '切换文档：' + title);
+    }
+    pickerLinks.forEach(function (link) {
+      if (Number(link.dataset.pageIdx) === idx) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    });
+    var indicator = document.getElementById('page-indicator');
+    if (indicator) indicator.textContent = (idx + 1) + '/' + totalPages;
+    document.querySelectorAll('.page-step').forEach(function (link) {
+      var target = idx + Number(link.dataset.step);
+      var targetInfo = getDocInfo(target);
+      if (target >= 0 && target < totalPages) {
+        link.href = hrefFor(target);
+        link.title = (targetInfo && targetInfo.title) || link.getAttribute('aria-label');
+        link.removeAttribute('aria-disabled');
+        link.removeAttribute('role');
+      } else {
+        link.removeAttribute('href');
+        link.setAttribute('aria-disabled', 'true');
+        link.setAttribute('role', 'link');
+        link.title = link.getAttribute('aria-label');
+      }
+    });
+    if (pickerPanel && !pickerPanel.hidden) showPicker(false);
+  }
+
+  function triggerPageFade(mdContent) {
+    if (!mdContent) return;
+    mdContent.classList.remove('md-page-enter');
+    void mdContent.offsetWidth;
+    mdContent.classList.add('md-page-enter');
   }
 
   var navigationId = 0;
@@ -448,37 +539,12 @@
       paper.classList.toggle('paper-html-page', Boolean(meta && meta.isHtmlPage));
       if (app.computeLogicalWidth) app.computeLogicalWidth();
       mdContent.innerHTML = tpl.innerHTML;
+      triggerPageFade(mdContent);
       if (blContainer && blTpl) blContainer.innerHTML = blTpl.innerHTML;
       clickLockUntil = 0;
       activateDocument(idx);
       if (isSmall()) document.body.classList.remove('toc-open-mobile');
-      if (meta) {
-        document.title = meta.title;
-        var titleEl = document.getElementById('topbar-title');
-        if (titleEl) titleEl.textContent = meta.title;
-        if (pickerTrigger) pickerTrigger.setAttribute('aria-label', '切换文档：' + meta.title);
-      }
-      pickerLinks.forEach(function (link) {
-        if (Number(link.dataset.pageIdx) === idx) link.setAttribute('aria-current', 'page');
-        else link.removeAttribute('aria-current');
-      });
-      var indicator = document.getElementById('page-indicator');
-      if (indicator) indicator.textContent = (idx + 1) + '/' + totalPages;
-      document.querySelectorAll('.page-step').forEach(function (link) {
-        var target = idx + Number(link.dataset.step);
-        if (target >= 0 && target < totalPages) {
-          link.href = '#p=' + target;
-          link.title = window.__MD_PAGES__[target].title;
-          link.removeAttribute('aria-disabled');
-          link.removeAttribute('role');
-        } else {
-          link.removeAttribute('href');
-          link.setAttribute('aria-disabled', 'true');
-          link.setAttribute('role', 'link');
-          link.title = link.getAttribute('aria-label');
-        }
-      });
-      if (pickerPanel && !pickerPanel.hidden) showPicker(false);
+      syncChromeForPage(idx, meta && meta.title, function (target) { return '#p=' + target; });
       var ready = app.renderVisuals ? app.renderVisuals(mdContent, true) : Promise.resolve();
       if (hash) {
         scrollToAnchor(hash);
@@ -491,9 +557,92 @@
         window.scrollTo(0, 0);
         ready.then(syncScroll);
       }
-    } else {
-      window.location.href = '/?p=' + idx + (hash || '');
+      return;
     }
+
+    // Live server SPA navigation: keeps the left sidebar & shell continuous without page reload!
+    if (idx === activePageIdx) {
+      if (!restoring && hash !== location.hash) {
+        history.pushState({ pageIdx: idx }, '', '/?p=' + idx + (hash || ''));
+      }
+      if (hash) scrollToAnchor(hash);
+      else window.scrollTo(0, 0);
+      syncScroll();
+      return;
+    }
+
+    var liveNavId = ++navigationId;
+    var fallbackUrl = '/?p=' + idx + (hash || '');
+    fetch('/_page?p=' + idx)
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
+      .then(function (data) {
+        if (navigationId !== liveNavId) return null;
+        if (!data || data.totalPages !== totalPages || (data.reviewData && !document.getElementById('workspace-rail'))) {
+          window.location.href = fallbackUrl;
+          return null;
+        }
+        return ensureVendorScripts(data.needs).then(function () { return data; });
+      })
+      .then(function (data) {
+        if (!data || navigationId !== liveNavId) return;
+        var mdContent = document.getElementById('md-content');
+        var blContainer = document.getElementById('backlinks-container');
+        if (!mdContent) {
+          window.location.href = fallbackUrl;
+          return;
+        }
+        if (!restoring) history.pushState({ pageIdx: idx }, '', fallbackUrl);
+        hidePeek();
+        if (app.closeLightbox) app.closeLightbox();
+        if (app.disposeVisuals) app.disposeVisuals();
+
+        activePageIdx = idx;
+        boot.activeIndex = idx;
+        boot.doc = data.doc || '';
+        boot.revision = data.revision || '';
+        window.__MD_CURRENT__ = data.meta;
+        if (window.__MD_DOCS__ && data.links) {
+          window.__MD_DOCS__.forEach(function (d, i) { d.links = data.links[i] || []; });
+        }
+
+        paper.classList.toggle('paper-html-page', Boolean(data.meta && data.meta.isHtmlPage));
+        if (app.computeLogicalWidth) app.computeLogicalWidth();
+        mdContent.innerHTML = data.html;
+        triggerPageFade(mdContent);
+        if (blContainer) blContainer.innerHTML = data.backlinksHtml || '';
+
+        clickLockUntil = 0;
+        activateDocument(idx, data.links);
+        if (isSmall()) document.body.classList.remove('toc-open-mobile');
+        syncChromeForPage(idx, data.title, function (target) { return '/?p=' + target; });
+
+        if (app.rebindReview) app.rebindReview(data.reviewData);
+        if (app.rebindSourceEditor) app.rebindSourceEditor(data.doc || '');
+
+        var ready = app.renderVisuals ? app.renderVisuals(mdContent, true) : Promise.resolve();
+        if (hash) {
+          scrollToAnchor(hash);
+          ready.then(function () {
+            if (navigationId !== liveNavId) return;
+            scrollToAnchor(hash);
+            if (app.syncCanvasStage) app.syncCanvasStage();
+            syncScroll();
+          });
+        } else {
+          window.scrollTo(0, 0);
+          ready.then(function () {
+            if (navigationId !== liveNavId) return;
+            if (app.syncCanvasStage) app.syncCanvasStage();
+            syncScroll();
+          });
+        }
+      })
+      .catch(function () {
+        if (navigationId === liveNavId) window.location.href = fallbackUrl;
+      });
   }
 
   if (totalPages > 1) {
@@ -502,14 +651,19 @@
       var a = e.target.closest('a[href]');
       if (!a) return;
       if (a.getAttribute('aria-disabled') === 'true') { e.preventDefault(); return; }
+      var href = a.getAttribute('href');
       if (!window.__MD_PAGES__) {
-        // Live server mode: guard unsaved edits before leaving document
+        var liveMatch = /^\/\?p=(\d+)(#.*)?$/.exec(href);
+        if (liveMatch) {
+          e.preventDefault();
+          navigatePage(Number(liveMatch[1]), liveMatch[2] || '');
+          return;
+        }
         if (a.hasAttribute('data-page-idx') && app.confirmSourceDiscard && !app.confirmSourceDiscard()) {
           e.preventDefault();
         }
         return;
       }
-      var href = a.getAttribute('href');
       var match = /^#p=(\d+)(#.*)?$/.exec(href);
       if (match) {
         e.preventDefault();
@@ -527,6 +681,13 @@
       window.addEventListener('hashchange', restorePage);
       window.addEventListener('popstate', restorePage);
       if (location.hash) restorePage();
+    } else {
+      window.addEventListener('popstate', function () {
+        var p = Number(new URLSearchParams(location.search).get('p') || 0);
+        if (Number.isInteger(p) && p >= 0 && p < totalPages) {
+          navigatePage(p, location.hash || '', true);
+        }
+      });
     }
   }
 

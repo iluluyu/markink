@@ -343,11 +343,9 @@ function parseChartConfig(raw) {
         },
         scales: {
           x: {
-            grid: { color: "rgba(20, 20, 19, 0.05)" },
             ...(parsed.xLabel ? { title: { display: true, text: parsed.xLabel, padding: { top: 6 } } } : {}),
           },
           y: {
-            grid: { color: "rgba(20, 20, 19, 0.06)" },
             ...(parsed.yLabel ? { title: { display: true, text: parsed.yLabel, padding: { bottom: 6 } } } : {}),
           },
         },

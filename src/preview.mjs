@@ -5,7 +5,7 @@ import { readFile, writeFile, mkdir, stat, readdir, realpath } from "node:fs/pro
 import { resolve, dirname, extname, basename, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
-import { buildHtmlDocument, ASSET_PATHS, getCombinedHljsCss } from "./template.mjs";
+import { buildHtmlDocument, buildLivePagePayload, ASSET_PATHS, getCombinedHljsCss } from "./template.mjs";
 import { reviewClient } from "./workspace.mjs";
 import { annotationConfig, createAnnotationStore, collectAnnotations, readReviewIndex } from "./annotation-store.mjs";
 import { createSourceStore } from "./source-store.mjs";
@@ -602,6 +602,18 @@ export async function startPreviewServer(inputs, opts = {}) {
         });
         sendHtml(req, res, html);
         return;
+      }
+
+      if (pathname === "/_page") {
+        if ((req.headers.origin && req.headers.origin !== `http://${req.headers.host}`) || req.headers["sec-fetch-site"] === "cross-site") {
+          return sendJson(res, 403, { error: "禁止跨源访问。" });
+        }
+        const pageParam = Number(url.searchParams.get("p") || 0);
+        const { pages } = await snapshot();
+        const activeIndex = Number.isFinite(pageParam)
+          ? Math.max(0, Math.min(Math.floor(pageParam), pages.length - 1))
+          : 0;
+        return sendJson(res, 200, buildLivePagePayload(pages, activeIndex));
       }
 
       if ((pathname === "/_source" || pathname === "/_annotations") &&

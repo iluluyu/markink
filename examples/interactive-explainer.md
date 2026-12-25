@@ -91,27 +91,27 @@ $$
     <defs>
       <clipPath id="valley-clip"><rect x="24" y="16" width="612" height="268" rx="8" /></clipPath>
     </defs>
-    <ellipse cx="330" cy="150" rx="260" ry="82" fill="none" stroke="#ecece8" stroke-width="1.2" />
-    <ellipse cx="330" cy="150" rx="185" ry="58" fill="none" stroke="#e5e5e0" stroke-width="1.2" />
-    <ellipse cx="330" cy="150" rx="110" ry="35" fill="none" stroke="#deded8" stroke-width="1.2" />
-    <ellipse cx="330" cy="150" rx="48" ry="15" fill="none" stroke="#d5d5ce" stroke-width="1.2" />
-    <line x1="36" y1="150" x2="624" y2="150" stroke="#e2e2dd" stroke-dasharray="4 4" />
-    <line x1="330" y1="22" x2="330" y2="278" stroke="#e2e2dd" stroke-dasharray="4 4" />
+    <ellipse cx="330" cy="150" rx="260" ry="82" fill="none" stroke="var(--border-light)" stroke-width="1.2" />
+    <ellipse cx="330" cy="150" rx="185" ry="58" fill="none" stroke="var(--border-light)" stroke-width="1.2" />
+    <ellipse cx="330" cy="150" rx="110" ry="35" fill="none" stroke="var(--border-strong)" stroke-width="1.15" opacity="0.72" />
+    <ellipse cx="330" cy="150" rx="48" ry="15" fill="none" stroke="var(--border-strong)" stroke-width="1.15" opacity="0.88" />
+    <line x1="36" y1="150" x2="624" y2="150" stroke="var(--border-strong)" stroke-dasharray="4 4" opacity="0.75" />
+    <line x1="330" y1="22" x2="330" y2="278" stroke="var(--border-strong)" stroke-dasharray="4 4" opacity="0.75" />
     <g clip-path="url(#valley-clip)">
-      <polyline :points="gdPoly" fill="none" stroke="#e05a2b" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" opacity="0.88" />
-      <polyline :points="ngPoly" fill="none" stroke="#0071e3" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+      <polyline :points="gdPoly" fill="none" stroke="#e05a2b" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" opacity="0.9" />
+      <polyline :points="ngPoly" fill="none" stroke="var(--accent)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
     </g>
-    <circle :cx="toSvgX(x0)" :cy="toSvgY(y0)" r="5" fill="#1d1d1f" />
-    <circle cx="330" cy="150" r="4" fill="#0d9488" />
-    <text :x="toSvgX(x0) + 8" :y="toSvgY(y0) - 6" font-size="11.5" fill="#1d1d1f">起点 θ⁽⁰⁾</text>
-    <text x="338" y="143" font-size="11.5" fill="#0d9488">极小值 (0, 0)</text>
-    <text x="618" y="168" text-anchor="end" font-size="11.5" fill="#86868b">θ₁（平缓方向）</text>
-    <text x="338" y="34" font-size="11.5" fill="#86868b">θ₂（陡峭方向，曲率 10×）</text>
+    <circle :cx="toSvgX(x0)" :cy="toSvgY(y0)" r="5" fill="var(--text-main)" />
+    <circle cx="330" cy="150" r="4" fill="#14b8a6" />
+    <text :x="toSvgX(x0) + 8" :y="toSvgY(y0) - 6" font-size="11.5" fill="var(--text-main)">起点 θ⁽⁰⁾</text>
+    <text x="338" y="143" font-size="11.5" fill="#14b8a6">极小值 (0, 0)</text>
+    <text x="618" y="168" text-anchor="end" font-size="11.5" fill="var(--text-faint)">θ₁（平缓方向）</text>
+    <text x="338" y="34" font-size="11.5" fill="var(--text-faint)">θ₂（陡峭方向，曲率 10×）</text>
     <g transform="translate(24, 24)">
       <line x1="0" y1="6" x2="18" y2="6" stroke="#e05a2b" stroke-width="2.4" />
-      <text x="24" y="10" font-size="11.5" fill="#515154">普通梯度下降（GD）</text>
-      <line x1="0" y1="26" x2="18" y2="26" stroke="#0071e3" stroke-width="2.6" />
-      <text x="24" y="30" font-size="11.5" fill="#515154">自然梯度（带阻尼 λ）</text>
+      <text x="24" y="10" font-size="11.5" fill="var(--text-muted)">普通梯度下降（GD）</text>
+      <line x1="0" y1="26" x2="18" y2="26" stroke="var(--accent)" stroke-width="2.6" />
+      <text x="24" y="30" font-size="11.5" fill="var(--text-muted)">自然梯度（带阻尼 λ）</text>
     </g>
   </svg>
 </div>
@@ -125,25 +125,25 @@ $$
 <svg viewBox="0 0 760 190" xmlns="http://www.w3.org/2000/svg" font-family="inherit">
   <defs>
     <marker id="arrow-clean" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5" fill="none" stroke="#86868b" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5" fill="none" stroke="var(--text-faint)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
     </marker>
   </defs>
-  <rect x="20" y="48" width="186" height="94" rx="14" fill="#f8f8f6" stroke="#d9d9d4"/>
-  <text x="113" y="86" text-anchor="middle" font-size="14" font-weight="600" fill="#1d1d1f">1. 计算梯度</text>
-  <text x="113" y="110" text-anchor="middle" font-size="12" fill="#6e6e73">计算当前梯度 g(θ)</text>
+  <rect x="20" y="48" width="186" height="94" rx="14" fill="var(--bg-widget)" stroke="var(--border-strong)"/>
+  <text x="113" y="86" text-anchor="middle" font-size="14" font-weight="600" fill="var(--text-main)">1. 计算梯度</text>
+  <text x="113" y="110" text-anchor="middle" font-size="12" fill="var(--text-muted)">计算当前梯度 g(θ)</text>
 
-  <line x1="206" y1="95" x2="278" y2="95" stroke="#86868b" stroke-width="1.6" marker-end="url(#arrow-clean)"/>
+  <line x1="206" y1="95" x2="278" y2="95" stroke="var(--text-faint)" stroke-width="1.6" marker-end="url(#arrow-clean)"/>
 
-  <rect x="286" y="38" width="192" height="114" rx="14" fill="#eef5ff" stroke="#0071e3" stroke-width="1.3"/>
-  <text x="382" y="78" text-anchor="middle" font-size="14" font-weight="600" fill="#0071e3">2. 局部度量求逆</text>
-  <text x="382" y="102" text-anchor="middle" font-size="12" fill="#515154">求解 (F + λI) Δθ = g</text>
-  <text x="382" y="124" text-anchor="middle" font-size="11.5" fill="#0071e3">缓解方向间尺度失衡</text>
+  <rect x="286" y="38" width="192" height="114" rx="14" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="1.3"/>
+  <text x="382" y="78" text-anchor="middle" font-size="14" font-weight="600" fill="var(--accent)">2. 局部度量求逆</text>
+  <text x="382" y="102" text-anchor="middle" font-size="12" fill="var(--text-main)">求解 (F + λI) Δθ = g</text>
+  <text x="382" y="124" text-anchor="middle" font-size="11.5" fill="var(--accent)">缓解方向间尺度失衡</text>
 
-  <line x1="478" y1="95" x2="550" y2="95" stroke="#86868b" stroke-width="1.6" marker-end="url(#arrow-clean)"/>
+  <line x1="478" y1="95" x2="550" y2="95" stroke="var(--text-faint)" stroke-width="1.6" marker-end="url(#arrow-clean)"/>
 
-  <rect x="558" y="48" width="182" height="94" rx="14" fill="#f8f8f6" stroke="#d9d9d4"/>
-  <text x="649" y="86" text-anchor="middle" font-size="14" font-weight="600" fill="#1d1d1f">3. 参数更新</text>
-  <text x="649" y="110" text-anchor="middle" font-size="12" fill="#6e6e73">沿流形最速下降前进</text>
+  <rect x="558" y="48" width="182" height="94" rx="14" fill="var(--bg-widget)" stroke="var(--border-strong)"/>
+  <text x="649" y="86" text-anchor="middle" font-size="14" font-weight="600" fill="var(--text-main)">3. 参数更新</text>
+  <text x="649" y="110" text-anchor="middle" font-size="12" fill="var(--text-muted)">沿流形最速下降前进</text>
 </svg>
 ```
 
@@ -175,9 +175,9 @@ const steps = [
 
 <style scoped>
 .step-pills { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
-.step-detail { padding: 12px 14px; border-radius: 10px; background: #ffffff; border: 1px solid rgba(20, 20, 19, 0.08); }
-.step-title { font-weight: 650; font-size: 0.96rem; margin-bottom: 4px; color: #1d1d1f; }
-.step-text { margin: 0; font-size: 0.9rem; color: #515154; line-height: 1.65; }
+.step-detail { padding: 12px 14px; border-radius: 10px; background: var(--bg-paper); border: 1px solid var(--border-light); }
+.step-title { font-weight: 650; font-size: 0.96rem; margin-bottom: 4px; color: var(--text-main); }
+.step-text { margin: 0; font-size: 0.9rem; color: var(--text-muted); line-height: 1.65; }
 </style>
 ```
 

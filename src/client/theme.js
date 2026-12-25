@@ -107,6 +107,14 @@
     else if (typeof media.addListener === 'function') media.addListener(onMediaChange);
   }
 
+  // Reply immediately when sandboxed HTML iframes boot and ask for the active theme.
+  window.addEventListener('message', function (e) {
+    if (!e.data || e.data.type !== 'md-preview-theme-req' || !e.source) return;
+    try {
+      e.source.postMessage({ type: 'markink-theme', theme: app.getTheme() }, '*');
+    } catch (_) {}
+  });
+
   // Sync button icons and segmented control with the head boot state.
   syncUi(app.getThemePreference(), app.getTheme());
 })();

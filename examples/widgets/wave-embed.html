@@ -4,12 +4,34 @@
 <meta charset="utf-8">
 <title>相位叠加交互演示</title>
 <style>
+  :root {
+    color-scheme: light;
+    --bg: #ffffff;
+    --canvas-bg: #f8f8f6;
+    --text: #1d1d1f;
+    --muted: #515154;
+    --accent: #0071e3;
+    --grid: rgba(20, 20, 19, 0.08);
+    --wave-a: rgba(134, 134, 139, 0.48);
+    --wave-b: rgba(224, 90, 43, 0.5);
+  }
+  html[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #1c1c1f;
+    --canvas-bg: #232328;
+    --text: #ececf0;
+    --muted: #a1a1aa;
+    --accent: #409cff;
+    --grid: rgba(255, 255, 255, 0.1);
+    --wave-a: rgba(161, 161, 170, 0.45);
+    --wave-b: rgba(251, 146, 60, 0.55);
+  }
   body {
     margin: 0;
     padding: 18px 20px;
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", system-ui, sans-serif;
-    background: #ffffff;
-    color: #1d1d1f;
+    background: var(--bg);
+    color: var(--text);
   }
   .row {
     display: flex;
@@ -19,15 +41,17 @@
     flex-wrap: wrap;
     margin-bottom: 12px;
     font-size: 13px;
-    color: #515154;
+    color: var(--muted);
   }
-  input[type="range"] { accent-color: #0071e3; width: 200px; }
+  .row strong { color: var(--text); }
+  #state-tag { font-weight: 600; color: var(--accent); }
+  input[type="range"] { accent-color: var(--accent); width: 200px; }
   canvas {
     display: block;
     width: 100%;
     height: 150px;
     border-radius: 10px;
-    background: #f8f8f6;
+    background: var(--canvas-bg);
   }
 </style>
 </head>
@@ -36,7 +60,7 @@
     <label>相对相位差 Δφ = <strong id="phi-val">0.00 π</strong>
       <input id="phi" type="range" min="0" max="2" step="0.05" value="0">
     </label>
-    <span id="state-tag" style="font-weight:600;color:#0071e3">相长干涉（振幅加倍）</span>
+    <span id="state-tag">相长干涉（振幅加倍）</span>
   </div>
   <canvas id="wave" width="760" height="150"></canvas>
   <script>
@@ -45,6 +69,9 @@
     const tag = document.getElementById('state-tag');
     const canvas = document.getElementById('wave');
     const ctx = canvas.getContext('2d');
+    function token(name, fallback) {
+      return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+    }
     function draw() {
       const phi = Number(slider.value) * Math.PI;
       phiVal.textContent = Number(slider.value).toFixed(2) + ' π';
@@ -52,7 +79,7 @@
       tag.textContent = amp > 0.85 ? '相长干涉（振幅增强）' : amp < 0.2 ? '相消干涉（近乎抵消）' : '部分干涉（过渡态）';
       const w = canvas.width, h = canvas.height, mid = h / 2;
       ctx.clearRect(0, 0, w, h);
-      ctx.strokeStyle = 'rgba(20,20,19,0.08)';
+      ctx.strokeStyle = token('--grid', 'rgba(20,20,19,0.08)');
       ctx.beginPath(); ctx.moveTo(0, mid); ctx.lineTo(w, mid); ctx.stroke();
       const plot = (fn, color, lw) => {
         ctx.strokeStyle = color; ctx.lineWidth = lw; ctx.beginPath();
@@ -63,11 +90,18 @@
         }
         ctx.stroke();
       };
-      plot((t) => Math.sin(t), 'rgba(134,134,139,0.45)', 1.4);
-      plot((t) => Math.sin(t + phi), 'rgba(224,90,43,0.45)', 1.4);
-      plot((t) => Math.sin(t) + Math.sin(t + phi), '#0071e3', 2.6);
+      plot((t) => Math.sin(t), token('--wave-a', 'rgba(134,134,139,0.45)'), 1.4);
+      plot((t) => Math.sin(t + phi), token('--wave-b', 'rgba(224,90,43,0.45)'), 1.4);
+      plot((t) => Math.sin(t) + Math.sin(t + phi), token('--accent', '#0071e3'), 2.6);
     }
     slider.addEventListener('input', draw);
+    document.addEventListener('markink:theme', draw);
+    window.addEventListener('message', (e) => {
+      if (e.data && e.data.type === 'markink-theme' && (e.data.theme === 'light' || e.data.theme === 'dark')) {
+        document.documentElement.dataset.theme = e.data.theme;
+        draw();
+      }
+    });
     draw();
   </script>
 </body>

@@ -1,7 +1,8 @@
 import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makePenSession } from './drawing-tools.js';
 
 (() => {
-  const meta = JSON.parse(document.getElementById('review-data').textContent);
+  let meta = JSON.parse(document.getElementById('review-data').textContent);
+  let enabled = Boolean(meta && meta.doc);
   const $ = (id) => document.getElementById(id);
   const paper = document.querySelector('.paper');
   const rail = $('workspace-rail');
@@ -11,14 +12,16 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
   const point = $('review-point');
   const drawingButton = $('review-pen');
   const railToggle = $('rail-toggle');
+  const readingButton = $('reading-mode');
+  const editSourceBtn = $('edit-source-btn');
   const shortcut = $('quote-shortcut');
   const selectionBar = $('selection-bar') || shortcut;
   const islands = [...document.querySelectorAll('.preview-island')];
   const touch = matchMedia('(pointer: coarse)');
   const status = $('review-status');
   const list = $('review-list');
-  const api = '/_annotations?doc=' + encodeURIComponent(meta.doc);
-  const draftKey = 'preview-draft:' + meta.doc;
+  let api = '/_annotations?doc=' + encodeURIComponent(meta.doc || '');
+  let draftKey = 'preview-draft:' + (meta.doc || '');
   const blockSelector = '[data-review-block]';
   const blockEl = (id) => paper.querySelector(`${blockSelector}[data-review-block="${id}"]`);
   const parent = (node) => node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
@@ -92,6 +95,7 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
   }
   function capture() {
     selected = null;
+    if (!enabled) return;
     const selection = window.getSelection();
     if (isReading() || tool || eraseCleanup || picking || submitting || !selection.rangeCount || selection.isCollapsed) return;
     const range = selection.getRangeAt(0);
@@ -843,6 +847,7 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
     return card;
   }
   async function refresh() {
+    if (!enabled) return;
     const version = ++refreshVersion;
     try {
       const response = await fetch(api, { headers: etag ? { 'If-None-Match': etag } : {} });
@@ -877,10 +882,15 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
     }
   }
   const mermaidObserver = new MutationObserver(renderInk);
-  paper.querySelectorAll('.mermaid').forEach((node) => mermaidObserver.observe(node, { childList: true }));
-  let saved;
-  try { saved = JSON.parse(sessionStorage.getItem(draftKey) || 'null'); } catch { /* Unavailable storage or invalid draft. */ }
-  if (saved) {
+  function observeMermaid() {
+    mermaidObserver.disconnect();
+    paper.querySelectorAll('.mermaid').forEach((node) => mermaidObserver.observe(node, { childList: true }));
+  }
+  function restoreSavedDraft() {
+    if (!enabled) return;
+    let saved;
+    try { saved = JSON.parse(sessionStorage.getItem(draftKey) || 'null'); } catch { /* Unavailable storage or invalid draft. */ }
+    if (!saved) return;
     if (saved.revision === meta.revision && meta.blocks[saved.block]) openDraft(saved, saved.body);
     else {
       draft = saved;
@@ -895,9 +905,65 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
       persist();
     }
   }
+  function rebindReview(nextMeta) {
+    refreshVersion++;
+    setTool(null);
+    if (picking) pick(false);
+    cancelStroke();
+    eraseCleanup?.();
+    selected = null;
+    selectionBar.hidden = true;
+    clearFocus();
+    highlight('preview-notes', []);
+    highlight('preview-draft', []);
+    highlight('preview-active-note', []);
+    draft = null;
+    input.value = '';
+    form.hidden = true;
+    $('review-draft-notice').hidden = true;
+    save.disabled = false;
+    document.body.classList.remove('review-has-draft');
+    status.textContent = '';
+    snapshot = '';
+    etag = '';
+    inkNotes = [];
+    visibleInk.clear();
+    inkLayer.replaceChildren();
+    paper.querySelectorAll('.review-point').forEach((node) => node.classList.remove('review-point'));
+
+    enabled = Boolean(nextMeta && nextMeta.doc);
+    meta = enabled ? nextMeta : { doc: '', revision: '', blocks: [] };
+    api = '/_annotations?doc=' + encodeURIComponent(meta.doc || '');
+    draftKey = 'preview-draft:' + (meta.doc || '');
+    const dataEl = $('review-data');
+    if (dataEl) dataEl.textContent = JSON.stringify(meta);
+
+    if (drawingButton) drawingButton.hidden = !enabled;
+    if (railToggle) railToggle.hidden = !enabled;
+    if (readingButton) readingButton.hidden = !enabled;
+    if (editSourceBtn) editSourceBtn.hidden = !enabled;
+
+    observeMermaid();
+    if (!enabled) {
+      $('review-count').textContent = '';
+      const badge = $('rail-badge');
+      if (badge) badge.textContent = '';
+      list.replaceChildren();
+      if (window.__MDP__?.showRail) window.__MDP__.showRail(false);
+      return;
+    }
+    list.replaceChildren(make('p', '正在读取批注…', 'rail-hint'));
+    restoreSavedDraft();
+    refresh();
+  }
+  window.__MDP__ = window.__MDP__ || {};
+  window.__MDP__.rebindReview = rebindReview;
+
+  observeMermaid();
+  restoreSavedDraft();
   window.addEventListener('focus', refresh);
   window.addEventListener('pageshow', (event) => { if (event.persisted) refresh(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
-  setInterval(() => { if (!document.hidden && document.hasFocus()) refresh(); }, 3000);
+  setInterval(() => { if (enabled && !document.hidden && document.hasFocus()) refresh(); }, 3000);
   refresh();
 })();

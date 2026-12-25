@@ -114,6 +114,16 @@ test("markink server serves gzipped HTML, cached ETag assets (304), dual hljs CS
       assert.match(updated, /Page A Updated/);
       const pageB = await (await fetch(`${server.url}/?p=1`)).text();
       assert.match(pageB, /Page B/);
+
+      const pageApi = await fetch(`${server.url}/_page?p=1`);
+      assert.equal(pageApi.status, 200);
+      const pageJson = await pageApi.json();
+      assert.equal(pageJson.index, 1);
+      assert.equal(pageJson.totalPages, 2);
+      assert.equal(pageJson.title, "Page B");
+      assert.match(pageJson.html, /Page B/);
+      assert.equal(pageJson.doc, "b.md");
+      assert.ok(Array.isArray(pageJson.links) && pageJson.links.length === 2);
     } finally {
       await server.close();
     }

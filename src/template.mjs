@@ -140,6 +140,54 @@ function buildSidebar(toc, docs) {
   </aside>`;
 }
 
+function runtimePageEntry(p) {
+  return {
+    title: p.title,
+    path: p.path || "",
+    excerpt: p.excerpt || "",
+    headings: (p.toc || []).slice(0, 5).map((h) => h.text),
+    toc: (p.toc || []).map((h) => ({ level: h.level, id: h.id, text: h.text })),
+    links: p.links || [],
+    backlinks: p.backlinks || [],
+    sections: p.sections || {},
+    isHtmlPage: Boolean(p.isHtmlPage),
+    needsVueRuntime: Boolean(p.needsVueRuntime ?? p.hasVue),
+    hasDocumentVue: Boolean(p.hasDocumentVue),
+    hasVueIslands: Boolean(p.hasVueIslands),
+    hasVue: Boolean(p.needsVueRuntime ?? p.hasVue),
+    hasReactiveKatex: Boolean(p.hasReactiveKatex),
+    vueSetup: p.vueSetup || null,
+    pageStyles: p.pageStyles || [],
+    rawSource: p.rawSource ?? "",
+    // Annotation snippets are capped at 1600 characters. Copy from the full source instead.
+    blockLines: p.blocks?.map(({ start, end }) => [start - 1, end]),
+  };
+}
+
+export function buildLivePagePayload(pages, activeIndex = 0) {
+  const currentIdx = Math.max(0, Math.min(activeIndex, pages.length - 1));
+  const current = pages[currentIdx];
+  const hrefFor = (index) => `/?p=${index}`;
+  return {
+    index: currentIdx,
+    totalPages: pages.length,
+    title: current.title,
+    doc: current.doc || "",
+    revision: current.revision || "",
+    html: current.html,
+    backlinksHtml: buildBacklinksSection(current.backlinks, hrefFor),
+    meta: runtimePageEntry(current),
+    reviewData: current.doc ? { doc: current.doc, revision: current.revision, blocks: current.blocks } : null,
+    needs: {
+      vue: Boolean(current.needsVueRuntime ?? current.hasVue),
+      katexJs: Boolean(current.hasReactiveKatex),
+      mermaid: Boolean(current.hasMermaid),
+      chart: Boolean(current.hasChart),
+    },
+    links: pages.map((p) => p.links || []),
+  };
+}
+
 export async function buildHtmlDocument(input, opts = {}) {
   const { standalone = false, liveReload = false, activeIndex = 0 } = opts;
   const defaultTheme = ["auto", "light", "dark"].includes(opts.theme) ? opts.theme : "auto";
@@ -231,28 +279,6 @@ export async function buildHtmlDocument(input, opts = {}) {
           .join("\n")
       : "";
 
-  const runtimePageEntry = (p) => ({
-    title: p.title,
-    path: p.path || "",
-    excerpt: p.excerpt || "",
-    headings: (p.toc || []).slice(0, 5).map((h) => h.text),
-    toc: (p.toc || []).map((h) => ({ level: h.level, id: h.id, text: h.text })),
-    links: p.links || [],
-    backlinks: p.backlinks || [],
-    sections: p.sections || {},
-    isHtmlPage: Boolean(p.isHtmlPage),
-    needsVueRuntime: Boolean(p.needsVueRuntime ?? p.hasVue),
-    hasDocumentVue: Boolean(p.hasDocumentVue),
-    hasVueIslands: Boolean(p.hasVueIslands),
-    hasVue: Boolean(p.needsVueRuntime ?? p.hasVue),
-    hasReactiveKatex: Boolean(p.hasReactiveKatex),
-    vueSetup: p.vueSetup || null,
-    pageStyles: p.pageStyles || [],
-    rawSource: p.rawSource ?? "",
-    // Annotation snippets are capped at 1600 characters. Copy from the full source instead.
-    blockLines: p.blocks?.map(({ start, end }) => [start - 1, end]),
-  });
-
   const bootScript = `<script>window.__MD_BOOT__=${safeJson({
     activeIndex: currentIdx,
     totalPages: pages.length,
@@ -271,6 +297,7 @@ export async function buildHtmlDocument(input, opts = {}) {
                   path: p.path || "",
                   excerpt: p.excerpt || "",
                   headings: (p.toc || []).slice(0, 5).map((h) => h.text),
+                  links: p.links || [],
                   sections: p.sections || {},
                 }))
               )};`
@@ -290,11 +317,12 @@ export async function buildHtmlDocument(input, opts = {}) {
   const liveReloadScript = liveReload
     ? `<script>
 (function () {
-  var key = "md-preview-scroll:" + location.pathname + location.search;
-  var saved = sessionStorage.getItem(key);
+  var scrollKey = function () { return "md-preview-scroll:" + location.pathname + location.search; };
+  var initialKey = scrollKey();
+  var saved = sessionStorage.getItem(initialKey);
   if (saved !== null) {
     window.scrollTo(0, Number(saved));
-    sessionStorage.removeItem(key);
+    sessionStorage.removeItem(initialKey);
   }
   var es = new EventSource("/_events");
   es.addEventListener("reload", function () {
@@ -307,7 +335,7 @@ export async function buildHtmlDocument(input, opts = {}) {
       if (status) status.textContent = '源文已更新。可先保留草稿，刷新后重新选取位置。';
       return;
     }
-    sessionStorage.setItem(key, String(window.scrollY));
+    sessionStorage.setItem(scrollKey(), String(window.scrollY));
     location.reload();
   });
 })();

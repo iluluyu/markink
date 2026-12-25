@@ -352,7 +352,7 @@ body.lightbox-open {
 .toc-scroll {
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 0 9px 10px;
+  padding: 2px 8px 10px;
   scrollbar-width: thin;
   min-height: 0;
 }
@@ -366,7 +366,7 @@ body.canvas-zoom-tuck-left .toc-sidebar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 12px 8px 16px;
+  padding: 10px 10px 8px 14px;
 }
 
 .toc-title {
@@ -400,42 +400,73 @@ body.canvas-zoom-tuck-left .toc-sidebar {
   margin: 0;
   padding: 0;
 }
-.outline-tree ul { padding-inline-start: 14px; }
-.tree-heading { display: flex; align-items: flex-start; }
+.outline-tree ul {
+  margin: 2px 0 2px 10px;
+  padding-inline-start: 20px;
+  border-left: 1px solid var(--border-light);
+}
+.tree-heading {
+  display: flex;
+  align-items: flex-start;
+  gap: 2px;
+}
 .tree-toggle {
   display: grid;
   place-items: center;
   flex: none;
   width: 22px;
-  height: 27px;
+  height: 28px;
+  margin-top: 1px;
+  padding: 0;
   border: none;
   border-radius: 6px;
   color: var(--text-faint);
   background: transparent;
   cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.tree-toggle.section-expand {
+  width: 20px;
+  height: 26px;
+}
+.tree-toggle svg {
+  transition: transform 0.16s ease;
 }
 .tree-toggle:hover { background: var(--bg-hover); color: var(--text-main); }
 .tree-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
 .toc-link {
   flex: 1;
   min-width: 0;
-  padding: 5px 7px;
+  padding: 4px 7px;
   border-radius: var(--radius-control);
   color: var(--text-muted);
   text-decoration: none;
-  font-size: 0.85rem;
-  line-height: 1.48;
+  font-size: 0.84rem;
+  line-height: 1.45;
   overflow-wrap: anywhere;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
-.tree-heading .toc-link:only-child { margin-inline-start: 22px; }
+/* Reserve the chevron column only when a sibling at the same tree level actually has one. */
+.outline-tree:has(> li > .tree-heading > .tree-toggle) > li > .tree-heading > .toc-link:only-child,
+.outline-tree ul:has(> li > .tree-heading > .tree-toggle) > li > .tree-heading > .toc-link:only-child {
+  margin-inline-start: 22px;
+}
 .toc-link:hover { background: var(--bg-hover); color: var(--text-main); }
 .toc-link.active {
   color: var(--accent);
   background: var(--accent-soft);
   font-weight: 550;
 }
-.outline-tree ul .toc-link { font-size: 0.82rem; }
+.outline-tree ul .toc-link { font-size: 0.81rem; }
 .toc-link .katex { font-size: 0.92em; }
+
+@keyframes md-page-fade {
+  from { opacity: 0.52; }
+  to { opacity: 1; }
+}
+.md-content.md-page-enter {
+  animation: md-page-fade 0.14s ease-out;
+}
 
 /* Luminous Apple Paper Canvas (locked logical width; transform-scaled with zero reflow) */
 .paper {
@@ -996,6 +1027,9 @@ html[data-theme="dark"] .paper blockquote.callout-question {
   margin: 0 auto;
   height: auto;
 }
+.svg-wrap svg text:not([fill]) {
+  fill: currentColor;
+}
 
 .svg-wrap > svg,
 .widget-frame :where(svg, canvas, iframe, video, input),
@@ -1063,6 +1097,15 @@ html[data-theme="dark"] .fig-card img {
 .md-content input[type="range"] {
   accent-color: var(--accent);
   cursor: pointer;
+}
+.widget-frame :is(input:not([type="range"]):not([type="checkbox"]):not([type="radio"]), select, textarea) {
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-paper);
+  color: var(--text-main);
+  padding: 4px 9px;
+  font: inherit;
+  font-size: 0.86rem;
 }
 .widget-frame button:not(.visual-action-btn):not(.icon-btn),
 .md-content .md-btn {
@@ -1523,9 +1566,13 @@ html[data-theme="dark"] .fig-card img {
   body:not(.toc-open-mobile) .toc-sidebar { display: none; }
   .toc-sidebar { width: min(314px, calc(100% - 2 * var(--island-edge))); }
   body.toc-open-mobile .toc-sidebar { display: flex; }
-  .tree-toggle { width: 28px; height: 34px; }
-  .tree-heading .toc-link:only-child { margin-inline-start: 28px; }
-  .toc-link { padding-block: 8px; }
+  .tree-toggle { width: 26px; height: 34px; }
+  .tree-toggle.section-expand { width: 24px; height: 32px; }
+  .outline-tree:has(> li > .tree-heading > .tree-toggle) > li > .tree-heading > .toc-link:only-child,
+  .outline-tree ul:has(> li > .tree-heading > .tree-toggle) > li > .tree-heading > .toc-link:only-child {
+    margin-inline-start: 26px;
+  }
+  .toc-link { padding-block: 7px; }
 }
 
 @media screen and (max-width: 540px) {

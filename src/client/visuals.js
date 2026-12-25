@@ -353,6 +353,7 @@
       var dark = document.documentElement.dataset.theme === 'dark';
       return {
         dark: dark,
+        main: (cs.getPropertyValue('--text-main') || '').trim() || (dark ? '#ececf0' : '#1d1d1f'),
         text: (cs.getPropertyValue('--text-muted') || '').trim() || (dark ? '#a1a1aa' : '#515154'),
         grid: (cs.getPropertyValue('--border-light') || '').trim() || (dark ? 'rgba(255,255,255,0.09)' : 'rgba(20,20,19,0.085)'),
       };
@@ -367,10 +368,15 @@
           var s = chart.options.scales[k];
           if (!s) return;
           var original = (authored.scales && authored.scales[k]) || {};
-          if (!original.ticks || original.ticks.color == null) s.ticks.color = colors.text;
-          if (!original.grid || original.grid.color == null) s.grid.color = colors.grid;
+          if (s.ticks && (!original.ticks || original.ticks.color == null)) s.ticks.color = colors.text;
+          if (s.grid && (!original.grid || original.grid.color == null)) s.grid.color = colors.grid;
+          if (s.border && (!original.border || original.border.color == null)) s.border.color = colors.grid;
           if (s.title && (!original.title || original.title.color == null)) s.title.color = colors.text;
         });
+      }
+      var title = authored.plugins && authored.plugins.title;
+      if (chart.options.plugins && chart.options.plugins.title && (!title || title.color == null)) {
+        chart.options.plugins.title.color = colors.main;
       }
       var labels = authored.plugins && authored.plugins.legend && authored.plugins.legend.labels;
       if (chart.options.plugins && chart.options.plugins.legend && chart.options.plugins.legend.labels &&

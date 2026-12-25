@@ -116,7 +116,15 @@ const resizeScript = `<script data-md-resize>(function(){
   });
   addEventListener('load',schedule);
   addEventListener('resize',schedule);
-  addEventListener('message',e=>{if(e.source===parent && e.data?.type==='md-preview-measure'){last=0;schedule()}});
+  addEventListener('message',e=>{
+    if(e.source!==parent || !e.data)return;
+    if(e.data.type==='md-preview-measure'){last=0;schedule();}
+    else if(e.data.type==='markink-theme' && (e.data.theme==='light' || e.data.theme==='dark')){
+      document.documentElement.dataset.theme=e.data.theme;
+      document.dispatchEvent(new CustomEvent('markink:theme',{detail:{theme:e.data.theme}}));
+    }
+  });
+  parent.postMessage({type:'md-preview-theme-req'},'*');
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start);else start();
 })();</script>`;
 

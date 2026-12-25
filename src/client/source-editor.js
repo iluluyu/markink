@@ -239,9 +239,24 @@
     }
   } catch (_) {}
 
+  function rebindSourceEditor(nextDoc) {
+    docId = nextDoc || '';
+    reopenKey = 'md-preview-editor-open:' + docId;
+    var titleEl = document.getElementById('source-drawer-title');
+    if (titleEl) {
+      titleEl.textContent = (docId || '').split('/').pop() || '';
+      titleEl.title = docId;
+    }
+    if (!drawer.hidden) {
+      if (!docId) closeDrawer();
+      else loadFreshSource();
+    }
+  }
+
   app.openSourceDrawer = openDrawer;
   app.closeSourceDrawer = closeDrawer;
   app.confirmSourceDiscard = confirmDiscard;
+  app.rebindSourceEditor = rebindSourceEditor;
   app.isSourceDirty = function () { return state.dirty; };
   app.isSourceBusy = function () { return state.phase === 'saving' || state.dirty; };
   app.markSourcePendingReload = function () {
