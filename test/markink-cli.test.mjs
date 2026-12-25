@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { exportStandaloneHtml, renderFileToHtml, startPreviewServer } from "../src/preview.mjs";
+import { renderMarkdown } from "../src/render.mjs";
+import { noteStatusOf } from "../src/annotation-store.mjs";
 import { ASSET_PATHS } from "../src/template.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -285,4 +287,34 @@ test("markink review subcommands work end-to-end", async () => {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("heading slug reservation, concurrent reply status ordering, and referenced-asset export guard", async (t) => {
+  // Duplicate headings cannot collide with natural suffixed headings
+  const rendered = renderMarkdown("# Results\n\n# Results\n\n# Results-1\n");
+  assert.deepEqual(rendered.toc.map((h) => h.id), ["results", "results-1", "results-1-1"]);
+
+  // noteStatusOf picks latest reply by creation timestamp regardless of array commit order
+  assert.equal(noteStatusOf({
+    replies: [
+      { id: "bbbbbbbb", author: "user", createdAt: "2026-12-25T12:00:05.000Z" },
+      { id: "aaaaaaaa", author: "agent", createdAt: "2026-12-25T12:00:01.000Z" },
+    ],
+  }), "open");
+  assert.equal(noteStatusOf({
+    replies: [
+      { id: "bbbbbbbb", author: "agent", createdAt: "2026-12-25T12:00:05.000Z" },
+      { id: "aaaaaaaa", author: "user", createdAt: "2026-12-25T12:00:01.000Z" },
+    ],
+  }), "replied");
+
+  // Standalone HTML export refuses to overwrite referenced embedded assets
+  const dir = await mkdtemp(join(tmpdir(), "markink-export-guard-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const md = join(dir, "report.md");
+  const widget = join(dir, "widget.html");
+  await writeFile(widget, "<div>preserve-widget</div>", "utf8");
+  await writeFile(md, "# Report\n\n![[widget.html]]\n", "utf8");
+  await assert.rejects(exportStandaloneHtml([md], widget), /overwrite/i);
+  assert.equal(await readFile(widget, "utf8"), "<div>preserve-widget</div>");
 });

@@ -1,15 +1,18 @@
 import http from "node:http";
+import { once } from "node:events";
 import { watch, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { readFile, writeFile, mkdir, stat, readdir, realpath } from "node:fs/promises";
 import { resolve, dirname, extname, basename, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { gzipSync } from "node:zlib";
+import { promisify } from "node:util";
+import { gzip } from "node:zlib";
 import { buildHtmlDocument, buildLivePagePayload, ASSET_PATHS, getCombinedHljsCss } from "./template.mjs";
 import { reviewClient } from "./workspace.mjs";
 import { annotationConfig, createAnnotationStore, collectAnnotations, readReviewIndex } from "./annotation-store.mjs";
 import { createSourceStore } from "./source-store.mjs";
 
+const gzipAsync = promisify(gzip);
 const PKG_JSON_PATH = fileURLToPath(new URL("../package.json", import.meta.url));
 let cachedVersion = null;
 async function getPackageVersion() {
@@ -34,11 +37,11 @@ function acceptsGzip(req) {
 }
 
 const STATIC_ASSET_CACHE = new Map();
-function buildEncodedPayload(buf, contentType) {
+async function buildEncodedPayload(buf, contentType) {
   const etag = `W/"${createHash("sha1").update(buf).digest("base64url")}"`;
   const compressible = buf.length >= 1024 && /^(?:text\/|application\/(?:javascript|json|xml)|image\/svg\+xml)/i.test(contentType);
-  const gzip = compressible ? gzipSync(buf, { level: 6 }) : null;
-  return { buf, gzip, etag, contentType };
+  const compressed = compressible ? await gzipAsync(buf, { level: 6 }) : null;
+  return { buf, gzip: compressed, etag, contentType };
 }
 
 async function loadStaticAsset(cacheKey, loader, contentType) {
@@ -46,7 +49,7 @@ async function loadStaticAsset(cacheKey, loader, contentType) {
   if (!entry) {
     const raw = await loader();
     const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw, "utf8");
-    entry = buildEncodedPayload(buf, contentType);
+    entry = await buildEncodedPayload(buf, contentType);
     STATIC_ASSET_CACHE.set(cacheKey, entry);
   }
   return entry;
@@ -76,11 +79,24 @@ function sendEncoded(req, res, payload, cacheControl) {
   }
 }
 
-function sendHtml(req, res, html) {
-  const buf = Buffer.from(html, "utf8");
-  const acceptGzip = buf.length >= 1024 && acceptsGzip(req);
-  if (acceptGzip) {
-    const gz = gzipSync(buf, { level: 4 });
+function pageIndex(url, pages) {
+  const value = Number(url.searchParams.get("p"));
+  return Number.isFinite(value) ? Math.max(0, Math.min(Math.floor(value), pages.length - 1)) : 0;
+}
+
+function cacheResponse(cache, index, value) {
+  if (cache.size >= 16) cache.delete(cache.keys().next().value);
+  cache.set(index, value);
+}
+
+async function sendHtml(req, res, payload) {
+  const { buf } = payload;
+  if (buf.length > 1024 && acceptsGzip(req)) {
+    payload.gzip ??= gzipAsync(buf, { level: 4 }).catch(err => {
+      payload.gzip = null;
+      throw err;
+    });
+    const gz = await payload.gzip;
     res.writeHead(200, {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store",
@@ -127,6 +143,7 @@ function escapeAttr(str) {
 }
 
 async function collectFiles(dir, extRe, prioritizeReadme, scannedDirs, policy, out = []) {
+  if (policy?.beforeScan) await policy.beforeScan(dir);
   scannedDirs?.add(dir);
   const entries = await readdir(dir, { withFileTypes: true });
   entries.sort((a, b) => {
@@ -302,7 +319,38 @@ async function renderHtmlEntry(entry, { serveRoot, assets, file }) {
   };
 }
 
-async function renderPages(inputs, opts = {}) {
+async function watchStamp(path) {
+  try {
+    const { dev, ino, size, mtimeNs, ctimeNs } = await stat(path, { bigint: true });
+    return `${dev}:${ino}:${size}:${mtimeNs}:${ctimeNs}`;
+  } catch (err) {
+    if (err.code !== "ENOENT" && err.code !== "ENOTDIR") throw err;
+  }
+}
+
+// Record the first version seen before reading a new source, asset or directory.
+// Already watched paths are covered by the server's generation counter.
+function trackingPolicy(policy, stamps, watchedFiles, scannedDirs) {
+  async function remember(path, real = path) {
+    if (stamps.has(path)) return;
+    const stamp = await watchStamp(real);
+    if (!stamps.has(path)) stamps.set(path, stamp);
+    if (!stamps.has(real)) stamps.set(real, stamp);
+  }
+  return {
+    ...policy,
+    beforeScan(dir) {
+      if (!scannedDirs.has(dir)) return remember(dir);
+    },
+    async file(path) {
+      const real = await policy.file(path);
+      if (!watchedFiles.has(path) || !watchedFiles.has(real)) await remember(path, real);
+      return real;
+    },
+  };
+}
+
+async function renderPages(inputs, opts = {}, tracking) {
   // Keep --help, --list and CLI validation independent of the rendering stack.
   const [{ renderMarkdown, rewritePageLinks }, { createAssets, createFilePolicy }] = await Promise.all([
     import("./render.mjs"), import("./assets.mjs"),
@@ -313,7 +361,10 @@ async function renderPages(inputs, opts = {}) {
   const serveRoot = opts.root ? resolve(opts.root) : commonAncestorDir(await Promise.all(items.map(async item =>
     (await stat(item)).isDirectory() ? item : dirname(item))));
   const storeConfig = annotationConfig(await realpath(serveRoot), opts.annotationsDir);
-  const policy = opts.policy || await createFilePolicy(serveRoot, storeConfig);
+  const basePolicy = opts.policy || await createFilePolicy(serveRoot, storeConfig);
+  const policy = tracking
+    ? trackingPolicy(basePolicy, tracking.stamps, tracking.watchedFiles, tracking.scannedDirs)
+    : basePolicy;
   const entries = await resolveInputPages(inputs, scannedDirs, policy);
 
   const hrefFor = (index) => standalone ? `#p=${index}` : `/?p=${index}`;
@@ -437,7 +488,7 @@ async function renderPages(inputs, opts = {}) {
     }
   });
 
-  return { entries, pages, serveRoot, watchedFiles, scannedDirs, policy, storeConfig };
+  return { entries, pages, serveRoot, watchedFiles, scannedDirs, policy: basePolicy, storeConfig };
 }
 
 export async function renderFileToHtml(inputs, opts = {}) {
@@ -448,17 +499,18 @@ export async function renderFileToHtml(inputs, opts = {}) {
 export async function exportStandaloneHtml(inputs, outPath, opts = {}) {
   const absOut = resolve(outPath);
   const options = { ...opts, standalone: true, liveReload: false };
-  const { pages, entries } = await renderPages(inputs, options);
+  const { pages, entries, watchedFiles } = await renderPages(inputs, options);
   const output = await stat(absOut).catch(error => {
     if (error.code !== "ENOENT") throw error;
   });
   if (output) {
-    for (const entry of entries) {
-      for (const path of entry.imagePaths || [entry.absPath]) {
-        const input = await stat(path);
-        if (input.dev === output.dev && input.ino === output.ino) {
-          throw new Error("Output would overwrite an input file. Choose another path with --out.");
-        }
+    const inputs = new Set(entries.flatMap(entry => entry.imagePaths || [entry.absPath]));
+    for (const path of new Set([...inputs, ...watchedFiles])) {
+      const input = await stat(path).catch(err => {
+        if (inputs.has(path) || (err.code !== "ENOENT" && err.code !== "ENOTDIR")) throw err;
+      });
+      if (input && input.dev === output.dev && input.ino === output.ino) {
+        throw new Error("Output would overwrite an input file. Choose another path with --out.");
       }
     }
   }
@@ -493,7 +545,11 @@ async function readJson(req, maxBytes = 64 * 1024, label = "批注") {
 
 export async function startPreviewServer(inputs, opts = {}) {
   const { MIME, withResizeReporter } = await import("./assets.mjs");
-  const initial = await renderPages(inputs, { ...opts, standalone: false });
+  let watchedFiles = new Set(), scannedDirs = new Set();
+  const initialStamps = new Map();
+  const initial = await renderPages(inputs, { ...opts, standalone: false }, {
+    stamps: initialStamps, watchedFiles, scannedDirs,
+  });
   const { serveRoot, policy, storeConfig } = initial;
   const { canonicalRoot } = policy;
   const sources = createSourceStore(policy);
@@ -502,7 +558,6 @@ export async function startPreviewServer(inputs, opts = {}) {
   const port = opts.port ?? 0;
   const clients = new Set();
   const dirWatchers = new Map();
-  let watchedFiles, scannedDirs;
   let generation = 0;
   let cached, pending;
   let closing = false;
@@ -520,7 +575,17 @@ export async function startPreviewServer(inputs, opts = {}) {
     }, 80);
   };
 
-  function publish(result) {
+  function disposeWatchers() {
+    if (closing) return;
+    closing = true;
+    clearTimeout(debounceTimer);
+    for (const watcher of dirWatchers.values()) watcher.close();
+    dirWatchers.clear();
+  }
+
+  function installWatchers(result) {
+    const previousFiles = watchedFiles;
+    const previousDirs = scannedDirs;
     ({ watchedFiles, scannedDirs } = result);
     const dirs = new Set([...scannedDirs, ...[...watchedFiles].map((p) => dirname(p))]);
     for (const [dir, watcher] of dirWatchers) {
@@ -548,28 +613,45 @@ export async function startPreviewServer(inputs, opts = {}) {
         // Best-effort watch
       }
     }
+    return [
+      ...[...watchedFiles].filter(path => !previousFiles.has(path)),
+      ...[...scannedDirs].filter(dir => !previousDirs.has(dir)),
+    ];
+  }
+
+  function publish(result) {
     const documents = new Map();
     result.pages.forEach((page, i) => {
       if (page.doc) documents.set(page.doc, { page, file: result.entries[i].absPath });
     });
-    cached = { pages: result.pages, documents };
+    cached = { pages: result.pages, documents, htmlCache: new Map(), pagePayloadCache: new Map() };
     return cached;
+  }
+
+  async function rebuild(result, stamps) {
+    for (;;) {
+      const before = generation;
+      if (!result) {
+        stamps = new Map();
+        result = await renderPages(inputs, { root: serveRoot, policy, annotationsDir }, {
+          stamps, watchedFiles, scannedDirs,
+        });
+      }
+      if (before === generation) {
+        const added = installWatchers(result);
+        // Missing assets have no stamp. Their creation also requires a rebuild.
+        const changed = await Promise.all(added.map(async path => await watchStamp(path) !== stamps.get(path)));
+        if (before === generation && !changed.some(Boolean)) return publish(result);
+      }
+      result = null;
+    }
   }
 
   function snapshot() {
     if (cached) return cached;
-    pending ??= (async () => {
-      while (true) {
-        const before = generation;
-        const result = await renderPages(inputs, { root: serveRoot, policy, annotationsDir });
-        if (before === generation) return publish(result);
-      }
-    })().finally(() => { pending = null; });
+    pending ??= rebuild().finally(() => { pending = null; });
     return pending;
   }
-
-  publish(initial);
-  await store.syncIndex([...cached.documents.keys()]);
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -590,17 +672,23 @@ export async function startPreviewServer(inputs, opts = {}) {
       }
 
       if (pathname === "/" || pathname === "/index.html") {
-        const pageParam = Number(url.searchParams.get("p") || 0);
-        const activeIndex = Number.isFinite(pageParam) ? Math.max(0, Math.floor(pageParam)) : 0;
-        const { pages } = await snapshot();
-        const html = await buildHtmlDocument({ pages }, {
-          standalone: false,
-          liveReload: true,
-          paperPicker: opts.paperPicker,
-          theme: opts.theme,
-          activeIndex,
-        });
-        sendHtml(req, res, html);
+        const { pages, htmlCache } = await snapshot();
+        const activeIndex = pageIndex(url, pages);
+        let payload = htmlCache.get(activeIndex);
+        if (!payload) {
+          payload = buildHtmlDocument({ pages }, {
+            standalone: false,
+            liveReload: true,
+            paperPicker: opts.paperPicker,
+            theme: opts.theme,
+            activeIndex,
+          }).then(html => ({ buf: Buffer.from(html, "utf8"), gzip: null })).catch(err => {
+            if (htmlCache.get(activeIndex) === payload) htmlCache.delete(activeIndex);
+            throw err;
+          });
+          cacheResponse(htmlCache, activeIndex, payload);
+        }
+        await sendHtml(req, res, await payload);
         return;
       }
 
@@ -608,12 +696,20 @@ export async function startPreviewServer(inputs, opts = {}) {
         if ((req.headers.origin && req.headers.origin !== `http://${req.headers.host}`) || req.headers["sec-fetch-site"] === "cross-site") {
           return sendJson(res, 403, { error: "禁止跨源访问。" });
         }
-        const pageParam = Number(url.searchParams.get("p") || 0);
-        const { pages } = await snapshot();
-        const activeIndex = Number.isFinite(pageParam)
-          ? Math.max(0, Math.min(Math.floor(pageParam), pages.length - 1))
-          : 0;
-        return sendJson(res, 200, buildLivePagePayload(pages, activeIndex));
+        const { pages, pagePayloadCache } = await snapshot();
+        const activeIndex = pageIndex(url, pages);
+        let buf = pagePayloadCache.get(activeIndex);
+        if (!buf) {
+          buf = Buffer.from(JSON.stringify(buildLivePagePayload(pages, activeIndex)), "utf8");
+          cacheResponse(pagePayloadCache, activeIndex, buf);
+        }
+        res.writeHead(200, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store",
+          "Content-Length": buf.length,
+        });
+        res.end(buf);
+        return;
       }
 
       if ((pathname === "/_source" || pathname === "/_annotations") &&
@@ -801,21 +897,22 @@ export async function startPreviewServer(inputs, opts = {}) {
     }
   });
 
-  await new Promise((ok, fail) => {
-    const onError = (err) => {
-      if (err.code === "EADDRINUSE" && port !== 0) {
-        server.listen(0, "127.0.0.1");
-        return;
-      }
-      fail(err);
-    };
-    server.on("error", onError);
-    server.once("listening", () => {
-      server.off("error", onError);
-      ok();
+  async function listen(requestedPort) {
+    server.listen(requestedPort, "127.0.0.1");
+    await once(server, "listening");
+  }
+
+  try {
+    const first = await rebuild(initial, initialStamps);
+    await store.syncIndex([...first.documents.keys()]);
+    await listen(port).catch(err => {
+      if (err.code !== "EADDRINUSE" || port === 0) throw err;
+      return listen(0);
     });
-    server.listen(port, "127.0.0.1");
-  });
+  } catch (err) {
+    disposeWatchers();
+    throw err;
+  }
 
   const url = `http://127.0.0.1:${server.address().port}`;
   return {
@@ -824,10 +921,7 @@ export async function startPreviewServer(inputs, opts = {}) {
     root: serveRoot,
     annotationsDir,
     close: async () => {
-      closing = true;
-      clearTimeout(debounceTimer);
-      for (const w of dirWatchers.values()) w.close();
-      dirWatchers.clear();
+      disposeWatchers();
       for (const client of clients) client.end();
       clients.clear();
       await new Promise((ok, fail) => server.close((err) => (err ? fail(err) : ok())));

@@ -3,6 +3,8 @@
   var drawer = document.getElementById('source-drawer');
   var openBtn = document.getElementById('edit-source-btn');
   if (!drawer || !openBtn) {
+    app.getSourceEditVersion = function () { return 0; };
+    app.isSourceSaving = function () { return false; };
     app.isSourceDirty = function () { return false; };
     app.isSourceBusy = function () { return false; };
     app.confirmSourceDiscard = function () { return true; };
@@ -30,6 +32,7 @@
     baseline: '',
     loadedRevision: null, // Only a successful GET can authorize editing this buffer.
     loadId: 0,
+    editVersion: 0,
     conflictRevision: null,
     dirty: false,
     pendingReload: false,
@@ -147,6 +150,7 @@
     var submittedRevision = useConflictRev ? state.conflictRevision : state.loadedRevision;
     if (!submittedRevision) return;
     var submittedText = input.value;
+    var loadId = state.loadId;
 
     state.phase = 'saving';
     statusEl.textContent = '正在保存…';
@@ -159,6 +163,7 @@
     })
       .then(function (r) { return r.json().then(function (d) { return { status: r.status, ok: r.ok, d: d }; }); })
       .then(function (res) {
+        if (loadId !== state.loadId) return;
         if (res.status === 409) {
           state.phase = 'conflict';
           state.conflictRevision = res.d.revision;
@@ -188,6 +193,7 @@
         }
       })
       .catch(function (err) {
+        if (loadId !== state.loadId) return;
         state.phase = 'idle';
         statusEl.textContent = '保存失败：' + err.message;
         syncUi();
@@ -204,6 +210,7 @@
 
   input.addEventListener('selectionchange', updatePosition);
   input.addEventListener('input', function () {
+    state.editVersion++;
     if (state.phase === 'conflict') statusEl.textContent = '可点击“覆盖保存”写入当前内容。';
     syncUi();
   });
@@ -217,6 +224,7 @@
       var end = input.selectionEnd;
       input.value = input.value.slice(0, s) + '  ' + input.value.slice(end);
       input.selectionStart = input.selectionEnd = s + 2;
+      state.editVersion++;
       syncUi();
     } else if (e.key === 'Escape') {
       e.preventDefault();
@@ -240,8 +248,18 @@
   } catch (_) {}
 
   function rebindSourceEditor(nextDoc) {
-    docId = nextDoc || '';
-    reopenKey = 'md-preview-editor-open:' + docId;
+    if (docId !== (nextDoc || '')) {
+      docId = nextDoc || '';
+      reopenKey = 'md-preview-editor-open:' + docId;
+      state.loadId++;
+      state.loadedRevision = state.conflictRevision = null;
+      state.pendingReload = state.dirty = false;
+      input.value = state.baseline = '';
+      state.phase = 'idle';
+      statusEl.textContent = '';
+      syncUi();
+      updatePosition();
+    }
     var titleEl = document.getElementById('source-drawer-title');
     if (titleEl) {
       titleEl.textContent = (docId || '').split('/').pop() || '';
@@ -257,6 +275,8 @@
   app.closeSourceDrawer = closeDrawer;
   app.confirmSourceDiscard = confirmDiscard;
   app.rebindSourceEditor = rebindSourceEditor;
+  app.getSourceEditVersion = function () { return state.editVersion; };
+  app.isSourceSaving = function () { return state.phase === 'saving'; };
   app.isSourceDirty = function () { return state.dirty; };
   app.isSourceBusy = function () { return state.phase === 'saving' || state.dirty; };
   app.markSourcePendingReload = function () {

@@ -274,7 +274,7 @@ function mathPlugin(md) {
     `<div class="math-display" data-visual="math" data-math-display="true" data-zoomable="true" data-tex="${escapeAttr(tokens[idx].content)}" v-pre>${renderKatex(tokens[idx].content, true)}</div>\n`;
 }
 
-function slugify(text, seen) {
+function slugify(text, slugCounts, usedIds) {
   const base = text
     .toLowerCase()
     .trim()
@@ -283,9 +283,13 @@ function slugify(text, seen) {
     .replace(/\s+/g, "-")
     .replace(/-+/g, "-")
     .replace(/^-|-$/g, "") || "section";
-  const count = seen.get(base) || 0;
-  seen.set(base, count + 1);
-  return count === 0 ? base : `${base}-${count}`;
+  if (!slugCounts) return base;
+  let count = slugCounts.get(base) || 0;
+  let id = count === 0 ? base : `${base}-${count}`;
+  while (usedIds.has(id)) id = `${base}-${++count}`;
+  slugCounts.set(base, count + 1);
+  usedIds.add(id);
+  return id;
 }
 
 export function extractFrontmatter(source) {
@@ -375,7 +379,8 @@ export function renderMarkdown(source, options = {}) {
   const pageStyles = [];
   let excerpt = "";
   const anchorAttrs = (token) => token.meta?.previewBlock != null ? ` data-review-block="${token.meta.previewBlock}"` : "";
-  const seenSlugs = new Map();
+  const slugCounts = new Map();
+  const usedIds = new Set();
   let hasMermaid = false;
   let hasChart = false;
   let hasDocumentVue = meta.vue === "true";
@@ -617,7 +622,7 @@ export function renderMarkdown(source, options = {}) {
       if (token.type === "heading_open") {
         const level = Number(token.tag.slice(1));
         heading = plain(inline);
-        section = slugify(heading, seenSlugs);
+        section = slugify(heading, slugCounts, usedIds);
         token.attrSet("id", section);
         sections[section] = { heading, excerpt: "" };
         if (level <= 4) {
@@ -845,7 +850,7 @@ export function rewritePageLinks(html, { file, pagesByPath, resolveWiki, hrefFor
           `aria-disabled="true" title="未找到唯一的笔记：${escapeHtml(name)}"`);
         continue;
       }
-      anchor = target.page.toc.find(h => h.text === heading)?.id || (heading ? slugify(heading, new Map()) : "");
+      anchor = target.page.toc.find(h => h.text === heading)?.id || (heading ? slugify(heading) : "");
     } else {
       if (!file || /^(?:[a-z][a-z\d+.-]*:|\/|[#?])/i.test(value)) continue;
       const [path, ...fragment] = value.split("#");

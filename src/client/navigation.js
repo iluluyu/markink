@@ -232,8 +232,10 @@
       }
     }
 
-    root.style.setProperty('--desktop-wide-measure', Math.round(measure) + 'px');
-    root.style.setProperty('--canvas-shift', Math.round(shift) + 'px');
+    var measurePx = Math.round(measure) + 'px';
+    var shiftPx = Math.round(shift) + 'px';
+    if (root.style.getPropertyValue('--desktop-wide-measure') !== measurePx) root.style.setProperty('--desktop-wide-measure', measurePx);
+    if (root.style.getPropertyValue('--canvas-shift') !== shiftPx) root.style.setProperty('--canvas-shift', shiftPx);
   }
   app.syncDesktopLayout = syncDesktopLayout;
 
@@ -245,7 +247,7 @@
     var max = Math.max(min, Math.min(520, Math.floor(window.innerWidth * 0.42)));
     return { min: min, max: max };
   }
-  function applyTocWidth(widthPx, persist) {
+  function applyTocWidth(widthPx, persist, dragging) {
     var b = tocBounds();
     var clamped = Math.round(Math.max(b.min, Math.min(b.max, widthPx)));
     document.documentElement.style.setProperty('--toc-width', clamped + 'px');
@@ -257,7 +259,8 @@
     if (persist) {
       try { localStorage.setItem(tocWidthKey, String(clamped)); } catch (_) {}
     }
-    if (app.notifyGeometry) app.notifyGeometry();
+    if (dragging) syncDesktopLayout();
+    else if (app.notifyGeometry) app.notifyGeometry();
   }
   function resetTocWidth() {
     document.documentElement.style.removeProperty('--toc-width');
@@ -272,23 +275,31 @@
 
     var resizeDrag = null;
     tocResizeHandle.addEventListener('pointerdown', function (e) {
-      if (e.button !== 0 || isSmall()) return;
+      if (resizeDrag || e.button !== 0 || isSmall()) return;
       e.preventDefault();
       resizeDrag = {
         id: e.pointerId,
         startX: e.clientX,
         startW: sidebar.getBoundingClientRect().width,
+        pendingWidth: null,
+        frame: null,
       };
       document.body.classList.add('toc-resizing');
       tocResizeHandle.setPointerCapture(e.pointerId);
     });
     tocResizeHandle.addEventListener('pointermove', function (e) {
       if (!resizeDrag || e.pointerId !== resizeDrag.id) return;
-      applyTocWidth(resizeDrag.startW + (e.clientX - resizeDrag.startX), false);
+      resizeDrag.pendingWidth = resizeDrag.startW + (e.clientX - resizeDrag.startX);
+      if (resizeDrag.frame !== null) return;
+      resizeDrag.frame = requestAnimationFrame(function () {
+        resizeDrag.frame = null;
+        applyTocWidth(resizeDrag.pendingWidth, false, true);
+      });
     });
     function finishResize(e) {
       if (!resizeDrag || (e && e.pointerId !== resizeDrag.id)) return;
-      var finalW = sidebar.getBoundingClientRect().width;
+      if (resizeDrag.frame !== null) cancelAnimationFrame(resizeDrag.frame);
+      var finalW = resizeDrag.pendingWidth ?? resizeDrag.startW;
       resizeDrag = null;
       document.body.classList.remove('toc-resizing');
       applyTocWidth(finalW, true);
@@ -811,6 +822,14 @@
     }
 
     var liveNavId = ++navigationId;
+    var editVersion = app.getSourceEditVersion?.();
+    function canCommit() {
+      if (navigationId !== liveNavId) return false;
+      if (app.isSourceSaving?.() || app.getSourceEditVersion?.() !== editVersion) {
+        return !app.confirmSourceDiscard || app.confirmSourceDiscard();
+      }
+      return true;
+    }
     var fallbackUrl = '/?p=' + idx + (hash || '');
     fetch('/_page?p=' + idx)
       .then(function (r) {
@@ -820,13 +839,13 @@
       .then(function (data) {
         if (navigationId !== liveNavId) return null;
         if (!data || data.totalPages !== totalPages || (data.reviewData && !document.getElementById('workspace-rail'))) {
-          window.location.href = fallbackUrl;
+          if (canCommit()) window.location.href = fallbackUrl;
           return null;
         }
         return ensureVendorScripts(data.needs).then(function () { return data; });
       })
       .then(function (data) {
-        if (!data || navigationId !== liveNavId) return;
+        if (!data || !canCommit()) return;
         var mdContent = document.getElementById('md-content');
         var blContainer = document.getElementById('backlinks-container');
         if (!mdContent) {
@@ -880,7 +899,7 @@
         }
       })
       .catch(function () {
-        if (navigationId === liveNavId) window.location.href = fallbackUrl;
+        if (canCommit()) window.location.href = fallbackUrl;
       });
   }
 

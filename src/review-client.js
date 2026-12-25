@@ -67,12 +67,15 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
   let filterMode = 'active';
   let batchMode = false;
   let selectedIds = new Set();
+  let pendingDeleteIds = null;
   let allNotes = [];
   let picking = false;
   let submitting = false;
   let snapshot = '';
   let etag = '';
-  let refreshVersion = 0;
+  let reviewGeneration = 0;
+  let refreshInFlight = null;
+  let refreshPending = false;
   let lastFocus;
   let focusedNote;
   let focusedCaret;
@@ -126,6 +129,12 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
   }
   function syncEditingClass() {
     document.body.classList.toggle('review-editing', isInteracting());
+    if (!isInteracting() && refreshPending) {
+      const generation = reviewGeneration;
+      queueMicrotask(() => {
+        if (generation === reviewGeneration && refreshPending && !refreshInFlight) refresh();
+      });
+    }
   }
 
   let statusTimer = 0;
@@ -149,6 +158,9 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
       if (draft) sessionStorage.setItem(draftKey, JSON.stringify({ ...draft, body: input.value }));
       else sessionStorage.removeItem(draftKey);
     } catch { /* Retain the in-page draft even when browser storage is unavailable. */ }
+    syncDraftUi();
+  }
+  function syncDraftUi() {
     document.body.classList.toggle('review-has-draft', Boolean(draft));
     input.required = !draft?.ink;
     save.textContent = draft?.ink && !input.value.trim() ? '保存笔迹' : '保存批注';
@@ -396,25 +408,36 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
     return svg;
   }
   function layoutInk() {
-    if (isReading()) return;
+    if ((!visibleInk.size && !stroke?.svg) || isReading()) return;
     const layer = inkLayer.getBoundingClientRect();
-    const scale = (inkLayer.offsetWidth ? layer.width / inkLayer.offsetWidth : 0) || paper.currentCSSZoom || 1;
-    const entries = stroke?.svg ? [...visibleInk.values(), stroke] : visibleInk.values();
+    const width = inkLayer.offsetWidth;
+    const scale = (width && layer.width / width) || paper.currentCSSZoom || 1;
+    const entries = [...visibleInk.values()];
+    if (stroke?.svg) entries.push(stroke);
+    const targets = new Map();
+    const scrollers = new Map();
+    for (const { target } of entries) {
+      if (!target || targets.has(target)) continue;
+      const rect = scrollers.get(target) || target.getBoundingClientRect();
+      const scroller = target.closest('.table-wrap, pre');
+      targets.set(target, { rect, scroller });
+      if (scroller && !scrollers.has(scroller)) {
+        scrollers.set(scroller, targets.get(scroller)?.rect || scroller.getBoundingClientRect());
+      }
+    }
     for (const { svg, target } of entries) {
       if (!target) continue;
-      const rect = target.getBoundingClientRect();
-      svg.toggleAttribute('hidden', !rect.width || !rect.height);
-      if (svg.hasAttribute('hidden')) continue;
+      const { rect, scroller } = targets.get(target);
+      const hidden = !rect.width || !rect.height;
+      svg.toggleAttribute('hidden', hidden);
+      if (hidden) continue;
       svg.style.left = (rect.left - layer.left) / scale + 'px';
       svg.style.top = (rect.top - layer.top) / scale + 'px';
       svg.style.width = rect.width / scale + 'px';
       svg.style.height = rect.height / scale + 'px';
-      const scroller = target.closest('.table-wrap, pre');
-      if (scroller) {
-        const bounds = scroller.getBoundingClientRect();
-        svg.style.clipPath = 'inset(' + [bounds.top - rect.top, rect.right - bounds.right,
-          rect.bottom - bounds.bottom, bounds.left - rect.left].map((px) => Math.max(0, px / scale) + 'px').join(' ') + ')';
-      }
+      const bounds = scrollers.get(scroller);
+      svg.style.clipPath = bounds ? 'inset(' + [bounds.top - rect.top, rect.right - bounds.right,
+        rect.bottom - bounds.bottom, bounds.left - rect.left].map((px) => Math.max(0, px / scale) + 'px').join(' ') + ')' : '';
     }
   }
   let inkNotes = [];
@@ -429,6 +452,7 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
       const target = inkTarget(block, ink.visual);
       if (!target) return;
       const svg = inkSvg(ink);
+      svg.setAttribute('hidden', ''); // Reveal only after the scheduled layout measures its anchor.
       if (id !== 'draft') {
         svg.classList.add('review-ink-note');
         svg.classList.toggle('review-ink-active', id === focusedNote);
@@ -453,7 +477,6 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
     if (draft?.ink && draft.revision === meta.revision) add('draft', blockEl(draft.block), draft.ink);
     if (stroke?.svg) nodes.push(stroke.svg);
     inkLayer.replaceChildren(...nodes);
-    layoutInk();
     scheduleCarets();
   }
   function detachStroke() {
@@ -566,6 +589,7 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
     const details = [commented && `${commented} 条有说明`, replied && `${replied} 条有回复`].filter(Boolean).join('、');
     // Cancel the whole sweep, including bare marks, on refusal.
     if (confirmed && !window.confirm(`划过的批注中，${details}。删除笔迹、批注及回复？`)) return;
+    const generation = reviewGeneration;
     erasing = true;
     let error;
     try {
@@ -574,14 +598,16 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
         const response = await fetch(api, { method: 'DELETE', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ id: note.id, eraserConfirmed: confirmed, eraserReplies: note.replies.map(({ id }) => id) }) });
         if (!response.ok && response.status !== 404) error = (await response.json()).error;
+        if (generation !== reviewGeneration) return;
       }
     } catch (err) {
       error = err.message;
-    } finally {
-      await refresh();
-      status.textContent = error ? '删除失败：' + error : '已删除铅笔笔迹。';
-      erasing = false;
     }
+    if (generation !== reviewGeneration) return;
+    await refresh();
+    if (generation !== reviewGeneration) return;
+    status.textContent = error ? '删除失败：' + error : '已删除铅笔笔迹。';
+    erasing = false;
   }
   function startEraser(event) {
     cancelStroke();
@@ -821,34 +847,45 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
     openDraft(anchor);
   });
   input.addEventListener('input', persist);
-  function clearDraft() {
+  function clearDraft(removeStored = true) {
     draft = null;
     input.value = '';
     form.hidden = true;
     clearFocus();
     highlight('preview-draft', []);
-    persist();
+    if (removeStored) persist();
+    else syncDraftUi();
     renderInk();
   }
   $('review-cancel').addEventListener('click', () => { if (!submitting) clearDraft(); });
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (submitting || !draft || (!draft.ink && !input.value.trim())) return;
+    const generation = reviewGeneration;
+    const key = draftKey;
+    const submitted = JSON.stringify({ ...draft, body: input.value });
     submitting = true;
     save.disabled = true;
     try {
       const response = await fetch(api, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...draft, body: input.value }) });
+        body: submitted });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error);
-      clearDraft();
+      if (generation !== reviewGeneration && key === draftKey) return;
+      try {
+        if (sessionStorage.getItem(key) === submitted) sessionStorage.removeItem(key);
+      } catch { /* Storage may be unavailable. */ }
+      if (generation !== reviewGeneration) return;
+      if (draft && JSON.stringify({ ...draft, body: input.value }) === submitted) clearDraft(false);
       status.textContent = '';
       await refresh();
     } catch (err) {
-      status.textContent = '保存失败：' + err.message;
+      if (generation === reviewGeneration) status.textContent = '保存失败：' + err.message;
     } finally {
-      submitting = false;
-      save.disabled = false;
+      if (generation === reviewGeneration) {
+        submitting = false;
+        save.disabled = false;
+      }
     }
   });
 
@@ -861,6 +898,18 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
   }
   function visibleNotes() {
     return allNotes.filter((note) => (filterMode === 'resolved' ? Boolean(note.resolved) : !note.resolved));
+  }
+  function dismissBatchDelete() {
+    pendingDeleteIds = null;
+    if (batchConfirm) batchConfirm.hidden = true;
+    if (batchActions) batchActions.hidden = false;
+  }
+  function syncCardSelection(card) {
+    const selected = selectedIds.has(card.dataset.annotationId);
+    if (card.getAttribute('aria-checked') === String(selected)) return;
+    card.classList.toggle('is-selected', selected);
+    card.setAttribute('aria-checked', String(selected));
+    card.querySelector('.review-batch-check').replaceChildren(svgIcon(selected ? 'boxChecked' : 'box', 15));
   }
   function syncBatchUi() {
     if (!batchBar) return;
@@ -888,17 +937,15 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
       batchResolveBtn.replaceChildren(svgIcon(isReopen ? 'reopen' : 'check', 15));
     }
     if (batchDeleteBtn) batchDeleteBtn.disabled = count === 0;
-    if (count === 0 && batchConfirm && !batchConfirm.hidden) {
-      batchConfirm.hidden = true;
-      if (batchActions) batchActions.hidden = false;
+    if (pendingDeleteIds && (pendingDeleteIds.length !== count || pendingDeleteIds.some((id) => !selectedIds.has(id)))) {
+      dismissBatchDelete();
     }
   }
   function setBatchMode(on) {
     batchMode = Boolean(on) && allNotes.length > 0;
     if (!batchMode) {
       selectedIds.clear();
-      if (batchConfirm) batchConfirm.hidden = true;
-      if (batchActions) batchActions.hidden = false;
+      dismissBatchDelete();
     } else {
       closeInlineForms();
     }
@@ -921,12 +968,13 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
       const notes = visibleNotes();
       if (selectedIds.size === notes.length) selectedIds.clear();
       else selectedIds = new Set(notes.map((n) => n.id));
+      list.querySelectorAll('.review-card.is-batch').forEach(syncCardSelection);
       syncBatchUi();
-      renderNotes();
     });
   }
   if (batchResolveBtn) {
     batchResolveBtn.addEventListener('click', async () => {
+      const generation = reviewGeneration;
       const ids = [...selectedIds];
       if (!ids.length) return;
       const markResolved = filterMode !== 'resolved';
@@ -938,7 +986,9 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
           body: JSON.stringify({ ids, resolved: markResolved }),
         });
         if (!response.ok) throw new Error((await response.json()).error || '操作失败');
+        if (generation !== reviewGeneration) return;
         selectedIds.clear();
+        dismissBatchDelete();
         batchMode = false;
         snapshot = '';
         etag = '';
@@ -946,6 +996,7 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
         flashStatus(markResolved ? `已完成 ${ids.length} 条批注。` : `已重新打开 ${ids.length} 条批注。`);
         await refresh();
       } catch (err) {
+        if (generation !== reviewGeneration) return;
         status.textContent = '批量操作失败：' + err.message;
         syncBatchUi();
       }
@@ -954,19 +1005,20 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
   if (batchDeleteBtn && batchConfirm && batchActions) {
     batchDeleteBtn.addEventListener('click', () => {
       if (!selectedIds.size) return;
-      batchConfirmMsg.textContent = `删 ${selectedIds.size} 条？`;
+      pendingDeleteIds = [...selectedIds];
+      batchConfirmMsg.textContent = `删 ${pendingDeleteIds.length} 条？`;
       batchActions.hidden = true;
       batchConfirm.hidden = false;
       batchConfirmNo.focus();
     });
     batchConfirmNo.addEventListener('click', () => {
-      batchConfirm.hidden = true;
-      batchActions.hidden = false;
+      dismissBatchDelete();
       batchDeleteBtn.focus();
     });
     batchConfirmYes.addEventListener('click', async () => {
-      const ids = [...selectedIds];
-      if (!ids.length) return;
+      const generation = reviewGeneration;
+      const ids = pendingDeleteIds;
+      if (!ids?.length) return;
       batchConfirmYes.disabled = batchConfirmNo.disabled = true;
       try {
         const response = await fetch(api, {
@@ -975,19 +1027,21 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
           body: JSON.stringify({ ids }),
         });
         if (!response.ok) throw new Error((await response.json()).error || '批量删除失败');
+        if (generation !== reviewGeneration) return;
         selectedIds.clear();
         batchMode = false;
-        batchConfirm.hidden = true;
-        batchActions.hidden = false;
+        dismissBatchDelete();
         snapshot = '';
         etag = '';
         flashStatus(`已删除 ${ids.length} 条批注。`);
         await refresh();
       } catch (err) {
-        status.textContent = '批量删除失败：' + err.message;
+        if (generation === reviewGeneration) status.textContent = '批量删除失败：' + err.message;
       } finally {
-        batchConfirmYes.disabled = batchConfirmNo.disabled = false;
-        syncBatchUi();
+        if (generation === reviewGeneration) {
+          batchConfirmYes.disabled = batchConfirmNo.disabled = false;
+          syncBatchUi();
+        }
       }
     });
   }
@@ -1000,8 +1054,7 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
       closeInlineForms();
       filterMode = next;
       selectedIds.clear();
-      if (batchConfirm) batchConfirm.hidden = true;
-      if (batchActions) batchActions.hidden = false;
+      dismissBatchDelete();
       filterBar.querySelectorAll('.review-tab').forEach((btn) => {
         const active = btn.dataset.filter === filterMode;
         btn.classList.toggle('active', active);
@@ -1052,23 +1105,26 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
       if (event.key === 'Escape' && !yes.disabled) { event.stopPropagation(); dismiss(); }
     });
     yes.addEventListener('click', async () => {
+      const generation = reviewGeneration;
       yes.disabled = cancel.disabled = true;
       try {
         const response = await fetch(api, { method: 'DELETE', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ id: note.id }) });
         if (!response.ok && response.status !== 404) throw new Error((await response.json()).error);
+        if (generation !== reviewGeneration) return;
         const restoreFocus = card.contains(document.activeElement);
         const next = card.nextElementSibling?.dataset.annotationId || card.previousElementSibling?.dataset.annotationId;
         await refresh();
+        if (generation !== reviewGeneration) return;
         flashStatus(response.ok ? '已删除批注。' : '批注已不存在。');
         if (restoreFocus && document.activeElement === document.body) {
           const nextCard = [...list.children].find((item) => item.dataset.annotationId === next);
           (nextCard?.querySelector('.review-delete') || railToggle).focus({ preventScroll: true });
         }
       } catch (err) {
-        status.textContent = '删除失败：' + err.message;
+        if (generation === reviewGeneration) status.textContent = '删除失败：' + err.message;
       } finally {
-        yes.disabled = cancel.disabled = false;
+        if (generation === reviewGeneration) yes.disabled = cancel.disabled = false;
       }
     });
     return controls;
@@ -1076,29 +1132,24 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
 
   const inkLabel = (ink) => '笔迹 · ' + (ink.tool === 'pen' ? '钢笔' : '铅笔');
   function noteCard(note, block) {
+    const generation = reviewGeneration;
     const card = make('article', null, 'review-card');
     card.dataset.annotationId = note.id;
     if (note.resolved) card.classList.add('is-resolved');
-    const isSelected = batchMode && selectedIds.has(note.id);
-    if (batchMode) {
-      card.classList.add('is-batch');
-      card.classList.toggle('is-selected', isSelected);
-    }
-
     const contentWrap = make('div', null, 'review-card-main');
     if (batchMode) {
+      card.classList.add('is-batch');
       const checkWrap = make('span', null, 'review-batch-check');
       checkWrap.setAttribute('aria-hidden', 'true');
-      checkWrap.append(svgIcon(isSelected ? 'boxChecked' : 'box', 15));
       card.append(checkWrap);
       card.setAttribute('role', 'checkbox');
-      card.setAttribute('aria-checked', String(isSelected));
+      syncCardSelection(card);
       card.tabIndex = 0;
       const toggleSelect = () => {
         if (selectedIds.has(note.id)) selectedIds.delete(note.id);
         else selectedIds.add(note.id);
+        syncCardSelection(card);
         syncBatchUi();
-        renderNotes();
       };
       card.addEventListener('click', (event) => {
         event.preventDefault();
@@ -1169,11 +1220,13 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
           body: JSON.stringify({ id: note.id, resolved: nextResolved }),
         });
         if (!response.ok) throw new Error((await response.json()).error || '更新失败');
+        if (generation !== reviewGeneration) return;
         snapshot = '';
         etag = '';
         flashStatus(nextResolved ? '已标记完成。' : '已重新打开批注。');
         await refresh();
       } catch (err) {
+        if (generation !== reviewGeneration) return;
         status.textContent = '状态更新失败：' + err.message;
         btn.disabled = false;
       }
@@ -1252,12 +1305,14 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
           });
           const result = await response.json();
           if (!response.ok) throw new Error(result.error || '更新失败');
+          if (generation !== reviewGeneration) return;
           exitEdit(false);
           snapshot = '';
           etag = '';
           flashStatus('已更新批注。');
           await refresh();
         } catch (err) {
+          if (generation !== reviewGeneration) return;
           status.textContent = '更新失败：' + err.message;
           saveBtn.disabled = cancelBtn.disabled = false;
           textarea.focus();
@@ -1332,12 +1387,14 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
               });
           const result = await response.json();
           if (!response.ok) throw new Error(result.error || '提交失败');
+          if (generation !== reviewGeneration) return;
           exitReply(false);
           snapshot = '';
           etag = '';
           flashStatus(andResolve ? '已标记完成。' : '已发送回复。');
           await refresh();
         } catch (err) {
+          if (generation !== reviewGeneration) return;
           flashStatus('提交失败：' + err.message, true);
           sendBtn.disabled = resolveSendBtn.disabled = cancelBtn.disabled = false;
           textarea.focus();
@@ -1419,12 +1476,14 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
             body: JSON.stringify({ id: note.id, resolved: true, resolution: textarea.value }),
           });
           if (!response.ok) throw new Error((await response.json()).error || '保存失败');
+          if (generation !== reviewGeneration) return;
           exitRes();
           snapshot = '';
           etag = '';
           flashStatus('已更新完成内容。');
           await refresh();
         } catch (err) {
+          if (generation !== reviewGeneration) return;
           status.textContent = '更新失败：' + err.message;
           saveBtn.disabled = cancelBtn.disabled = false;
         }
@@ -1544,24 +1603,47 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
     rail.dispatchEvent(new CustomEvent('review:notes-loaded', { detail: { count: activeNotes.length, total: allNotes.length } }));
   }
 
-  async function refresh() {
-    if (!enabled || isInteracting()) return;
-    const version = ++refreshVersion;
+  function refresh() {
+    if (!enabled) return;
+    if (refreshInFlight || isInteracting()) {
+      refreshPending = true;
+      return refreshInFlight;
+    }
+    refreshInFlight = drainRefreshes(reviewGeneration);
+    return refreshInFlight;
+  }
+  async function drainRefreshes(generation) {
+    try {
+      do {
+        refreshPending = false;
+        await fetchNotes(generation);
+      } while (generation === reviewGeneration && refreshPending && !isInteracting());
+    } finally {
+      if (generation === reviewGeneration) refreshInFlight = null;
+    }
+  }
+  function canApplyRefresh(generation) {
+    if (generation !== reviewGeneration) return false;
+    if (!isInteracting()) return true;
+    refreshPending = true;
+    return false;
+  }
+  async function fetchNotes(generation) {
     try {
       const response = await fetch(api, { headers: etag ? { 'If-None-Match': etag } : {} });
       if (response.status === 304) return;
       if (!response.ok) throw new Error();
       const raw = await response.text();
-      if (version !== refreshVersion) return;
+      if (!canApplyRefresh(generation)) return;
+      const notes = raw === snapshot ? null : JSON.parse(raw).filter((note) => note.doc === meta.doc);
       etag = response.headers.get('ETag');
-      if (raw === snapshot) return;
-      const notes = JSON.parse(raw).filter((note) => note.doc === meta.doc);
+      if (!notes) return;
       snapshot = raw;
       allNotes = notes;
       if (focusedNote && !notes.some((note) => note.id === focusedNote)) clearFocus();
       renderNotes();
     } catch {
-      if (version === refreshVersion && !snapshot) list.replaceChildren(make('p', '批注暂时无法读取，稍后会重试。', 'rail-hint'));
+      if (canApplyRefresh(generation) && !snapshot) list.replaceChildren(make('p', '批注暂时无法读取，稍后会重试。', 'rail-hint'));
     }
   }
   const mermaidObserver = new MutationObserver(renderInk);
@@ -1589,7 +1671,13 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
     }
   }
   function rebindReview(nextMeta) {
-    refreshVersion++;
+    reviewGeneration++;
+    refreshInFlight = null;
+    refreshPending = false;
+    submitting = erasing = false;
+    clearTimeout(statusTimer);
+    dismissBatchDelete();
+    if (batchConfirmYes && batchConfirmNo) batchConfirmYes.disabled = batchConfirmNo.disabled = false;
     setTool(null);
     if (picking) pick(false);
     cancelStroke();

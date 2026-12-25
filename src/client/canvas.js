@@ -65,9 +65,9 @@
 
   function notifyGeometry() {
     if (app.syncDesktopLayout) app.syncDesktopLayout();
-    updateProgress();
     syncSidebarTuck();
-    if (app.syncScroll) app.syncScroll();
+    if (app.syncScroll) app.syncScroll(); // Also updates progress.
+    else updateProgress();
     document.dispatchEvent(new Event('preview:zoom'));
     document.dispatchEvent(new Event('preview:geometry'));
   }

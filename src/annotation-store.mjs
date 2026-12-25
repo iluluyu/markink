@@ -192,7 +192,7 @@ export async function readReviewIndex(dir = process.cwd()) {
 export function noteStatusOf(note) {
   if (note?.resolved) return "resolved";
   if (!note?.replies?.length) return "open";
-  const last = note.replies[note.replies.length - 1];
+  const last = note.replies.reduce((latest, reply) => byCreation(latest, reply) < 0 ? reply : latest);
   return last?.author === "user" ? "open" : "replied";
 }
 
@@ -260,6 +260,19 @@ export function createAnnotationStore(dir, { baseDir = null, serveRoot = null, g
       current = latest;
     }
   }
+  const dirtyIndexDocs = new Set();
+  async function syncAfterCommit(doc) {
+    // History is authoritative. Retry failed index writes on the next mutation.
+    dirtyIndexDocs.add(doc);
+    for (const pendingDoc of dirtyIndexDocs) {
+      try {
+        await syncDocIndex(pendingDoc);
+        dirtyIndexDocs.delete(pendingDoc);
+      } catch (err) {
+        process.emitWarning(`Review index sync failed for ${pendingDoc}: ${err.message}`);
+      }
+    }
+  }
   // Keep concurrent HTTP mutations and their index updates in order.
   let pending = Promise.resolve();
   function mutate(run) {
@@ -277,7 +290,12 @@ export function createAnnotationStore(dir, { baseDir = null, serveRoot = null, g
     snapshot,
     async version(doc) { return (await history(canonicalDoc(doc)).read()).revision || "empty"; },
     syncIndex(docs = []) {
-      return mutate(async () => { for (const doc of docs) await syncDocIndex(doc); });
+      return mutate(async () => {
+        for (const doc of docs) {
+          await syncDocIndex(doc);
+          dirtyIndexDocs.delete(doc);
+        }
+      });
     },
     add(page, input) { return mutate(async () => {
       const block = page?.blocks.find((b) => b.id === input.block);
@@ -315,7 +333,7 @@ export function createAnnotationStore(dir, { baseDir = null, serveRoot = null, g
         }
         state.notes.push({ ...record, replies: [] });
       });
-      await syncDocIndex(page.doc);
+      await syncAfterCommit(page.doc);
       return { ...record, doc: page.doc };
     }); },
     remove(doc, id, { eraserReplies, eraserConfirmed = false } = {}) { return mutate(async () => {
@@ -337,7 +355,7 @@ export function createAnnotationStore(dir, { baseDir = null, serveRoot = null, g
         state.notes.splice(index, 1);
         state.deleted.push(id);
       });
-      await syncDocIndex(doc);
+      await syncAfterCommit(doc);
     }); },
     removeMany(doc, ids) { return mutate(async () => {
       if (!Array.isArray(ids) || !ids.length || ids.length > 500 || !ids.every(validId)) {
@@ -357,7 +375,7 @@ export function createAnnotationStore(dir, { baseDir = null, serveRoot = null, g
         });
         return deletedIds;
       });
-      await syncDocIndex(doc);
+      await syncAfterCommit(doc);
       return { ids: removed };
     }); },
     update(doc, id, body) { return mutate(async () => {
@@ -374,7 +392,7 @@ export function createAnnotationStore(dir, { baseDir = null, serveRoot = null, g
         note.updatedAt = new Date().toISOString();
         return { ...note, doc };
       });
-      await syncDocIndex(doc);
+      await syncAfterCommit(doc);
       return updated;
     }); },
     setResolved(doc, idOrIds, { resolved = true, resolution, by = "user" } = {}) { return mutate(async () => {
@@ -422,7 +440,7 @@ export function createAnnotationStore(dir, { baseDir = null, serveRoot = null, g
           return results;
         },
       );
-      await syncDocIndex(doc);
+      await syncAfterCommit(doc);
       return batch ? updatedList : updatedList[0];
     }); },
     reply(doc, annotationId, body, { author = "agent", resolve: shouldResolve = false, resolution } = {}) { return mutate(async () => {
@@ -454,7 +472,7 @@ export function createAnnotationStore(dir, { baseDir = null, serveRoot = null, g
           return { ...reply, ...(note.resolved && { resolved: true, resolution: note.resolution }) };
         },
       );
-      await syncDocIndex(doc);
+      await syncAfterCommit(doc);
       return saved;
     }); },
   };
