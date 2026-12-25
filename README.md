@@ -10,12 +10,12 @@ Think of MarkInk as **Slidev for deep technical reading, visual explainers, and 
 
 ## Highlights
 
-- **Content-first Apple-minimal canvas**: centered readable typography, non-reflow anchored zoom (`-`/`=`/`0`, pinch, `Space`+drag pan), Top-Layer modal visual lightbox (`10%–800%`), and quiet frosted-glass floating islands.
-- **Adaptive Light & Dark Mode**: zero-FOUC `auto` (system), `light`, and `dark` appearances (`D` shortcut or toolbar toggle), dual-themed syntax highlighting, live re-themed Mermaid diagrams & Chart.js charts, and clean ink-on-white print output.
-- **Interactive Vue 3 / MDX without CDN**: offline `@vue/compiler-sfc` support for isolated ```` ```vue ```` islands and document-wide `<script setup>` reactive prose + `<katex-math :tex="..." />`.
+- **Content-first Apple-minimal canvas**: centered readable typography, non-reflow anchored zoom (`-`/`=`/`0`, pinch, `Space`+drag pan), non-reflow Top-Layer modal visual lightbox (`10%–800%`), zero-reload live SPA document switching, and a persistent VS Code-style draggable outline sidebar (auto-shifts canvas to prevent overlap; double-click border to reset).
+- **Adaptive Light & Dark Mode**: zero-FOUC `auto` (system), `light`, and `dark` appearances (`D` shortcut or toolbar toggle), dual-themed syntax highlighting, live re-themed Mermaid diagrams & Chart.js charts, theme-synced iframe embeds, and clean ink-on-white print output.
+- **Interactive Vue 3 / MDX & expandable derivations without CDN**: offline `@vue/compiler-sfc` support for isolated ```` ```vue ```` islands, document-wide `<script setup>` reactive prose + `<katex-math :tex="..." />`, and built-in `<math-expand>` / ```` ```math-expand ```` interactive step-by-step formula derivations.
 - **Rich technical primitives**: build-time KaTeX math, booktabs three-line tables, callouts (`[!SUMMARY]`, `[!TIP]`, `[!NOTE]`, `[!WARNING]`, ...), progressive `<details>`, inline SVGs, sandboxed `![[demo.html]]` embeds, Mermaid, Chart.js, and bi-directional `[[wiki-links]]` with hover peek cards & backlinks.
-- **Human-AI review & restrained editing**: text-quote annotations, caret insertion notes, Pencil/Pen/Eraser ink strokes, Git-backed review history (`designs/rev/history.git`), Agent CLI handoff, smart Markdown copy, and split-screen source editing with optimistic revision locking.
-- **Fast local engine**: per-file content-hash incremental render cache, KaTeX & Vue compilation caches, parallel directory scanning, memory-cached gzipped assets with `ETag` (`304`), and single-file offline HTML export (`markink build`).
+- **Human-AI multi-turn review & restrained editing**: text-quote annotations (with conflict-free right-click selection pill), caret insertion notes, Pencil/Pen/Eraser ink strokes, double-click inline editing, multi-turn User ↔ Agent threads, completion summaries (`待办` / `已完成`), icon-first batch complete & batch delete, Git-backed review history (`designs/rev/history.git`), SSE live annotation push, smart Markdown copy, and split-screen source editing with optimistic revision locking.
+- **Low-memory long-running local engine**: lazy-loaded compilers & `highlight.js/lib/core` languages, byte-bounded LRU caches, streaming gzip for large vendor bundles, 60-second idle buffer reclamation, SSE-driven updates (zero idle polling), and single-file offline HTML export (`markink build`).
 
 ## Installation
 
@@ -50,10 +50,12 @@ markink notes/ --detach
 # Standalone offline single-file HTML export
 markink build examples/research-report.md -o dist/report.html
 
-# Human-AI annotation handoff
+# Human-AI annotation handoff (multi-turn & completion)
 markink review list
 markink review annotations notes/ --brief --status open
-markink review reply notes/ <annotation-id> "Updated section 2 with the derivation."
+markink review reply notes/ <annotation-id> "Updated section 2 with the derivation." --resolve
+markink review resolve notes/ <annotation-id> "Verified final wording."
+markink review reopen notes/ <annotation-id>
 ```
 
 ## CLI Reference
@@ -62,8 +64,10 @@ markink review reply notes/ <annotation-id> "Updated section 2 with the derivati
 markink [dev] <file.md | file.html | image | dir>... [options]
 markink build <inputs...> [-o <output.html>] [--root <dir>] [--theme auto|light|dark]
 markink review list [dir]
-markink review annotations <inputs...> [--brief] [--status open|replied] [--since <ISO>]
-markink review reply <inputs...> <annotation-id> <text>
+markink review annotations <inputs...> [--brief] [--status open|replied|resolved] [--since <ISO>]
+markink review reply <inputs...> <annotation-id> <text> [--resolve]
+markink review resolve <inputs...> <annotation-id> [resolution-text]
+markink review reopen <inputs...> <annotation-id>
 ```
 
 Common options:

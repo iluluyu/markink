@@ -1,6 +1,6 @@
 {
   "name": "markink",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Offline-first interactive visual reading & human-AI review canvas for Markdown, Vue 3, SVG, HTML, KaTeX, Mermaid, and Chart.js",
   "author": "iluluyu",
   "license": "MIT",
