@@ -168,10 +168,10 @@ body.lightbox-open {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 1px;
   min-width: 0;
-  min-height: 38px;
-  padding: 3px 4px;
+  min-height: 36px;
+  padding: 3px;
   border: 1px solid var(--border-light);
   border-radius: var(--radius-panel);
   background: var(--glass-bg);
@@ -181,12 +181,12 @@ body.lightbox-open {
   pointer-events: auto;
 }
 
-.preview-island-left { max-width: 48%; }
+.preview-island-left { max-width: min(44%, 340px); }
 .preview-island-right { flex: none; }
 .preview-island:has([aria-expanded="true"]:is(#help-btn, #doc-picker-trigger)) { z-index: 1; }
 
 .topbar-title {
-  font-size: 0.9rem;
+  font-size: 0.88rem;
   font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--text-main);
@@ -198,14 +198,14 @@ body.lightbox-open {
 
 .preview-island > .icon-btn {
   flex: none;
-  min-height: 30px;
-  padding: 0 8px;
+  min-height: 29px;
+  padding: 0 7px;
   border-color: transparent;
   background: transparent;
   white-space: nowrap;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
-  gap: 5px;
+  gap: 4px;
 }
 .preview-island > .icon-btn:hover:not(:disabled) {
   border-color: transparent;
@@ -409,7 +409,6 @@ body.canvas-zoom-tuck-left .toc-sidebar {
 .outline-tree ul {
   margin: 2px 0 2px 8px;
   padding-inline-start: 14px;
-  border-left: 1px solid var(--border-light);
 }
 .tree-heading {
   display: flex;
@@ -448,12 +447,12 @@ body.canvas-zoom-tuck-left .toc-sidebar {
 .toc-link {
   flex: 1;
   min-width: 0;
-  padding: 4px 7px;
+  padding: 4px 8px;
   border-radius: var(--radius-control);
   color: var(--text-muted);
   text-decoration: none;
-  font-size: 0.84rem;
-  line-height: 1.45;
+  font-size: 0.83rem;
+  line-height: 1.44;
   overflow-wrap: anywhere;
   transition: background-color 0.12s ease, color 0.12s ease;
 }

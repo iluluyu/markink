@@ -113,8 +113,8 @@ body.source-editor-dirty #source-save-btn:hover:not(:disabled) {
 .page-step {
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 26px;
   border-radius: var(--radius-control);
   color: var(--text-main);
   transition: background-color 0.14s ease;
@@ -244,7 +244,7 @@ body.source-editor-dirty #source-save-btn:hover:not(:disabled) {
 .doc-picker-empty {
   margin: 8px;
 }
-.doc-row + .doc-row { margin-top: 2px; }
+.doc-row + .doc-row { margin-top: 6px; }
 .doc-row-main {
   display: flex;
   align-items: center;
@@ -256,23 +256,22 @@ body.source-editor-dirty #source-save-btn:hover:not(:disabled) {
 .doc-row-main:hover { background: var(--bg-hover); }
 .doc-row-main:has(> .doc-title[aria-current="page"]) {
   background: var(--bg-hover);
-  box-shadow: inset 2.5px 0 0 var(--accent);
 }
 .doc-title {
   flex: 1;
   min-width: 0;
   padding: 5px 2px;
   color: var(--text-main);
-  font-size: 0.88rem;
-  line-height: 1.45;
-  font-weight: 500;
+  font-size: 0.87rem;
+  line-height: 1.42;
+  font-weight: 520;
   text-decoration: none;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   transition: color 0.12s ease;
 }
-.doc-title[aria-current="page"] { font-weight: 560; }
+.doc-title[aria-current="page"] { font-weight: 580; }
 .doc-title:hover,
 .doc-row-main:has([aria-current="page"]) .tree-toggle,
 .doc-row-main:has([aria-current="page"]):not(:has(+ .doc-branch .active)) .doc-title {
@@ -301,9 +300,8 @@ body.source-editor-dirty #source-save-btn:hover:not(:disabled) {
   to { opacity: 1; transform: none; }
 }
 .doc-branch {
-  margin: 2px 0 4px 12px;
-  padding: 2px 0 2px 16px;
-  border-left: 1px solid var(--border-light);
+  margin: 2px 0 2px 12px;
+  padding: 1px 0 2px 16px;
   animation: doc-branch-in 0.14s ease-out;
 }
 .doc-preview {

@@ -191,6 +191,28 @@
   app.showRail = showRail;
 
   if (rail) {
+    // Align the annotation panel's left & right edges with the top-right floating island on desktop
+    // while keeping the centered prose column comfortable.
+    var rightIsland = document.querySelector('.preview-island-right');
+    function syncRailWidth() {
+      if (!rightIsland) return;
+      if (isSmall()) {
+        document.documentElement.style.removeProperty('--rail-width');
+        return;
+      }
+      var islandW = Math.round(rightIsland.getBoundingClientRect().width);
+      var maxSafe = Math.max(248, Math.floor((window.innerWidth - 680) / 2) - 24);
+      var matched = Math.max(248, Math.min(islandW, maxSafe));
+      if (matched > 0) {
+        document.documentElement.style.setProperty('--rail-width', matched + 'px');
+      }
+    }
+    syncRailWidth();
+    if (rightIsland && typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(syncRailWidth).observe(rightIsland);
+    }
+    window.addEventListener('resize', syncRailWidth);
+
     // Reading-first default: stay quietly collapsed on fresh visit with 0 notes,
     // while preserving an active review session across reloads.
     var savedRailPref = null;
