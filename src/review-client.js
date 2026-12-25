@@ -377,7 +377,7 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
   window.addEventListener('resize', scheduleCarets);
   document.fonts.ready.then(scheduleCarets);
   const geometryObserver = new ResizeObserver(scheduleCarets);
-  geometryObserver.observe(paper);
+  if (enabled) geometryObserver.observe(paper);
   paper.addEventListener('load', scheduleCarets, true);
   paper.addEventListener('toggle', scheduleCarets, true);
   document.addEventListener('preview:zoom', scheduleCarets);
@@ -442,6 +442,7 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
   }
   let inkNotes = [];
   function renderInk() {
+    if (!enabled) return;
     // Replacing the paths mid-sweep would invalidate hit targets and consent.
     eraseCleanup?.();
     geometryObserver.disconnect();
@@ -1649,6 +1650,7 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
   const mermaidObserver = new MutationObserver(renderInk);
   function observeMermaid() {
     mermaidObserver.disconnect();
+    if (!enabled) return;
     paper.querySelectorAll('.mermaid').forEach((node) => mermaidObserver.observe(node, { childList: true }));
   }
   function restoreSavedDraft() {
@@ -1725,6 +1727,8 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
     if (editSourceBtn) editSourceBtn.hidden = !enabled;
 
     observeMermaid();
+    geometryObserver.disconnect();
+    scheduleFallbackPoll();
     if (!enabled) {
       $('review-count').textContent = '';
       const badge = $('rail-badge');
@@ -1733,6 +1737,7 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
       if (window.__MDP__?.showRail) window.__MDP__.showRail(false);
       return;
     }
+    geometryObserver.observe(paper);
     list.replaceChildren(make('p', '正在读取批注…', 'rail-hint'));
     restoreSavedDraft();
     refresh();
@@ -1742,9 +1747,28 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
 
   observeMermaid();
   restoreSavedDraft();
-  window.addEventListener('focus', refresh);
-  window.addEventListener('pageshow', (event) => { if (event.persisted) refresh(); });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
-  setInterval(() => { if (enabled && !document.hidden && document.hasFocus()) refresh(); }, 3000);
+  let fallbackTimer;
+  function scheduleFallbackPoll() {
+    clearTimeout(fallbackTimer);
+    if (!enabled || document.hidden || !document.hasFocus()) return;
+    fallbackTimer = setTimeout(() => {
+      if (enabled && !document.hidden && document.hasFocus()) refresh();
+      scheduleFallbackPoll();
+    }, 30000);
+  }
+  function resumeReview() {
+    if (!document.hidden) refresh();
+    scheduleFallbackPoll();
+  }
+  document.addEventListener('preview:annotations', (ev) => {
+    const targetDoc = ev.detail?.doc;
+    if (enabled && (!targetDoc || targetDoc === meta.doc)) refresh();
+  });
+  document.addEventListener('preview:sse-open', () => { if (enabled) refresh(); });
+  window.addEventListener('blur', () => clearTimeout(fallbackTimer));
+  window.addEventListener('focus', resumeReview);
+  window.addEventListener('pageshow', (event) => { if (event.persisted) resumeReview(); });
+  document.addEventListener('visibilitychange', resumeReview);
+  scheduleFallbackPoll();
   refresh();
 })();

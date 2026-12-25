@@ -763,6 +763,7 @@
   }
 
   var navigationId = 0;
+  var pageController = null;
   function navigatePage(idx, hash, restoring) {
     if (idx < 0 || idx >= totalPages) return;
     if (app.confirmSourceDiscard && !app.confirmSourceDiscard()) return;
@@ -810,7 +811,10 @@
       return;
     }
 
-    // Live server SPA navigation: keeps the left sidebar & shell continuous without page reload!
+    // A return to the current page also supersedes a pending navigation.
+    var liveNavId = ++navigationId;
+    if (pageController) pageController.abort();
+    pageController = null;
     if (idx === activePageIdx) {
       if (!restoring && hash !== location.hash) {
         history.pushState({ pageIdx: idx }, '', '/?p=' + idx + (hash || ''));
@@ -821,7 +825,7 @@
       return;
     }
 
-    var liveNavId = ++navigationId;
+    var controller = pageController = new AbortController();
     var editVersion = app.getSourceEditVersion?.();
     function canCommit() {
       if (navigationId !== liveNavId) return false;
@@ -831,7 +835,7 @@
       return true;
     }
     var fallbackUrl = '/?p=' + idx + (hash || '');
-    fetch('/_page?p=' + idx)
+    fetch('/_page?p=' + idx, { signal: controller.signal })
       .then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();
@@ -898,8 +902,12 @@
           });
         }
       })
-      .catch(function () {
+      .catch(function (err) {
+        if (err?.name === 'AbortError') return;
         if (canCommit()) window.location.href = fallbackUrl;
+      })
+      .finally(function () {
+        if (pageController === controller) pageController = null;
       });
   }
 

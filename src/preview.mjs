@@ -1,12 +1,13 @@
 import http from "node:http";
 import { once } from "node:events";
-import { watch, existsSync } from "node:fs";
+import { watch, existsSync, createReadStream } from "node:fs";
+import { pipeline } from "node:stream/promises";
 import { createHash } from "node:crypto";
 import { readFile, writeFile, mkdir, stat, readdir, realpath } from "node:fs/promises";
-import { resolve, dirname, extname, basename, relative, sep } from "node:path";
+import { resolve, dirname, extname, basename, relative, sep, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { gzip } from "node:zlib";
+import { gzip, createGzip } from "node:zlib";
 import { buildHtmlDocument, buildLivePagePayload, ASSET_PATHS, getCombinedHljsCss } from "./template.mjs";
 import { reviewClient } from "./workspace.mjs";
 import { annotationConfig, createAnnotationStore, collectAnnotations, readReviewIndex } from "./annotation-store.mjs";
@@ -36,10 +37,45 @@ function acceptsGzip(req) {
   return (quality('gzip') ?? quality('*') ?? 0) > 0;
 }
 
-const STATIC_ASSET_CACHE = new Map();
+function byteLru(maxBytes, maxEntries = Infinity) {
+  const entries = new Map();
+  let bytes = 0;
+  function remove(key) {
+    const entry = entries.get(key);
+    if (!entry) return;
+    entries.delete(key);
+    bytes -= entry.size;
+  }
+  return {
+    get(key) {
+      const entry = entries.get(key);
+      if (!entry) return;
+      entries.delete(key);
+      entries.set(key, entry);
+      return entry.value;
+    },
+    set(key, value, size) {
+      remove(key);
+      if (size > maxBytes) return;
+      while (entries.size >= maxEntries || bytes + size > maxBytes) {
+        remove(entries.keys().next().value);
+      }
+      entries.set(key, { value, size });
+      bytes += size;
+    },
+    clear() {
+      entries.clear();
+      bytes = 0;
+    },
+  };
+}
+
+const SMALL_ASSET_LIMIT = 128 * 1024;
+const STATIC_ASSET_CACHE = byteLru(2 * 1024 * 1024);
+const COMPRESSIBLE = /^(?:text\/|application\/(?:javascript|json|xml)|image\/svg\+xml)/i;
 async function buildEncodedPayload(buf, contentType) {
   const etag = `W/"${createHash("sha1").update(buf).digest("base64url")}"`;
-  const compressible = buf.length >= 1024 && /^(?:text\/|application\/(?:javascript|json|xml)|image\/svg\+xml)/i.test(contentType);
+  const compressible = buf.length >= 1024 && COMPRESSIBLE.test(contentType);
   const compressed = compressible ? await gzipAsync(buf, { level: 6 }) : null;
   return { buf, gzip: compressed, etag, contentType };
 }
@@ -50,25 +86,50 @@ async function loadStaticAsset(cacheKey, loader, contentType) {
     const raw = await loader();
     const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw, "utf8");
     entry = await buildEncodedPayload(buf, contentType);
-    STATIC_ASSET_CACHE.set(cacheKey, entry);
+    if (buf.length <= SMALL_ASSET_LIMIT) {
+      STATIC_ASSET_CACHE.set(cacheKey, entry, buf.length + (entry.gzip?.length || 0));
+    }
   }
   return entry;
 }
 
-function sendEncoded(req, res, payload, cacheControl) {
+function staticHeaders(req, res, contentType, cacheControl, etag) {
   const headers = {
-    "Content-Type": payload.contentType,
+    "Content-Type": contentType,
     "Cache-Control": cacheControl,
-    ETag: payload.etag,
+    ETag: etag,
     Vary: "Accept-Encoding",
   };
   if (req.headers['if-none-match']?.split(',').some(value => {
     const tag = value.trim();
-    return tag === '*' || tag.replace(/^W\//, '') === payload.etag.slice(2);
+    return tag === '*' || tag.replace(/^W\//, '') === etag.slice(2);
   })) {
     res.writeHead(304, headers).end();
-    return;
+    return null;
   }
+  return headers;
+}
+
+async function serveStaticFile(req, res, filePath, contentType, cacheControl) {
+  const { size, mtimeMs } = await stat(filePath);
+  if (size <= SMALL_ASSET_LIMIT) {
+    const payload = await loadStaticAsset(String(filePath), () => readFile(filePath), contentType);
+    return sendEncoded(req, res, payload, cacheControl);
+  }
+  const headers = staticHeaders(req, res, contentType, cacheControl, `W/"${size}-${mtimeMs}"`);
+  if (!headers) return;
+  if (acceptsGzip(req) && COMPRESSIBLE.test(contentType)) {
+    res.writeHead(200, { ...headers, "Content-Encoding": "gzip" });
+    await pipeline(createReadStream(filePath), createGzip({ level: 4 }), res);
+  } else {
+    res.writeHead(200, { ...headers, "Content-Length": size });
+    await pipeline(createReadStream(filePath), res);
+  }
+}
+
+function sendEncoded(req, res, payload, cacheControl) {
+  const headers = staticHeaders(req, res, payload.contentType, cacheControl, payload.etag);
+  if (!headers) return;
   const acceptGzip = acceptsGzip(req);
   if (acceptGzip && payload.gzip) {
     res.writeHead(200, { ...headers, "Content-Encoding": "gzip", "Content-Length": payload.gzip.length });
@@ -85,7 +146,7 @@ function pageIndex(url, pages) {
 }
 
 function cacheResponse(cache, index, value) {
-  if (cache.size >= 16) cache.delete(cache.keys().next().value);
+  if (cache.size >= 4) cache.delete(cache.keys().next().value);
   cache.set(index, value);
 }
 
@@ -116,8 +177,7 @@ async function sendHtml(req, res, payload) {
   }
 }
 
-const FILE_RENDER_CACHE_MAX = 256;
-const fileRenderCache = new Map();
+const fileRenderCache = byteLru(8 * 1024 * 1024, 64);
 
 function cloneCachedPage(base) {
   return {
@@ -399,10 +459,9 @@ async function renderPages(inputs, opts = {}, tracking) {
       } else {
         const fallbackTitle = basename(entry.absPath, extname(entry.absPath));
         rendered = renderMarkdown(source, { fallbackTitle, annotate: true });
-        if (!hit && fileRenderCache.size >= FILE_RENDER_CACHE_MAX) {
-          fileRenderCache.delete(fileRenderCache.keys().next().value);
-        }
-        fileRenderCache.set(cacheKey, { sourceHash, base: cloneCachedPage(rendered) });
+        let bytes = Buffer.byteLength(rendered.rawSource) + Buffer.byteLength(rendered.html);
+        for (const snippet of rendered.blockSources || []) bytes += Buffer.byteLength(snippet);
+        fileRenderCache.set(cacheKey, { sourceHash, base: cloneCachedPage(rendered) }, bytes);
       }
       rendered.path = relative(serveRoot, entry.absPath).split(sep).join("/") || entry.title;
       rendered.doc = rendered.path;
@@ -562,6 +621,87 @@ export async function startPreviewServer(inputs, opts = {}) {
   let cached, pending;
   let closing = false;
 
+  let idleTimer;
+  function scheduleIdleTrim() {
+    if (closing) return;
+    if (idleTimer) return idleTimer.refresh();
+    idleTimer = setTimeout(() => {
+      idleTimer = null;
+      cached?.htmlCache.clear();
+      cached?.pagePayloadCache.clear();
+      STATIC_ASSET_CACHE.clear();
+    }, 60_000).unref();
+  }
+
+  function broadcast(message) {
+    for (const res of clients) {
+      if (res.destroyed || res.closed || res.writableEnded) {
+        clients.delete(res);
+        continue;
+      }
+      try { res.write(message); } catch { clients.delete(res); }
+    }
+  }
+
+  let lastHttpAnnotationAt = 0;
+  function notifyAnnotations(doc) {
+    if (doc) {
+      lastHttpAnnotationAt = Date.now();
+      clearTimeout(annotationTimer);
+    }
+    broadcast(`event: annotations\ndata: ${JSON.stringify({ doc: doc || "" })}\n\n`);
+  }
+
+  const historyDir = join(annotationsDir, "history.git");
+  const refsDir = join(historyDir, "refs", "heads", "md");
+  const annotationWatchers = new Map();
+  let annotationTimer;
+  function closeAnnotationWatchers() {
+    clearTimeout(annotationTimer);
+    for (const watcher of annotationWatchers.values()) watcher.close();
+    annotationWatchers.clear();
+  }
+  function watchAnnotations() {
+    if (closing || !clients.size) {
+      closeAnnotationWatchers();
+      return;
+    }
+    // Before the first commit, watch the nearest existing parent for creation.
+    let dir = refsDir;
+    while (!existsSync(dir) && dirname(dir) !== dir) dir = dirname(dir);
+    const dirs = new Set([dir]);
+    if (existsSync(historyDir)) dirs.add(historyDir); // packed-refs
+    for (const [path, watcher] of annotationWatchers) {
+      if (dirs.has(path)) continue;
+      watcher.close();
+      annotationWatchers.delete(path);
+    }
+    for (const path of dirs) {
+      if (annotationWatchers.has(path)) continue;
+      const child = relative(path, refsDir).split(sep)[0];
+      try {
+        const watcher = watch(path, (_, filename) => {
+          const name = filename?.toString();
+          if (name && child && name !== child && !(path === historyDir && name === "packed-refs")) return;
+          if (closing) return;
+          clearTimeout(annotationTimer);
+          annotationTimer = setTimeout(() => {
+            watchAnnotations();
+            if (Date.now() - lastHttpAnnotationAt < 350) return;
+            notifyAnnotations();
+          }, 150).unref();
+        });
+        watcher.on("error", () => {
+          watcher.close();
+          annotationWatchers.delete(path);
+        });
+        annotationWatchers.set(path, watcher);
+      } catch {
+        // Best effort; a later connection or mutation retries missing watches.
+      }
+    }
+  }
+
   let debounceTimer = null;
   const invalidate = () => {
     if (closing) return;
@@ -569,15 +709,17 @@ export async function startPreviewServer(inputs, opts = {}) {
     cached = null;
     clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
-      for (const res of clients) {
-        res.write("event: reload\ndata: 1\n\n");
-      }
+      broadcast("event: reload\ndata: 1\n\n");
     }, 80);
   };
 
   function disposeWatchers() {
     if (closing) return;
     closing = true;
+    clearTimeout(idleTimer);
+    clearTimeout(annotationTimer);
+    for (const watcher of annotationWatchers.values()) watcher.close();
+    annotationWatchers.clear();
     clearTimeout(debounceTimer);
     for (const watcher of dirWatchers.values()) watcher.close();
     dirWatchers.clear();
@@ -654,6 +796,7 @@ export async function startPreviewServer(inputs, opts = {}) {
   }
 
   const server = http.createServer(async (req, res) => {
+    scheduleIdleTrim();
     try {
       res.setHeader("X-Content-Type-Options", "nosniff");
       const { port: localPort } = server.address();
@@ -757,6 +900,11 @@ export async function startPreviewServer(inputs, opts = {}) {
           const input = await readJson(req);
           const target = (await snapshot()).documents.get(doc);
           if (!target) return sendJson(res, 404, { error: "文档不在预览范围内。" });
+          function mutationResponse(status, body) {
+            sendJson(res, status, body);
+            notifyAnnotations(doc);
+            watchAnnotations();
+          }
           if (req.method === "PATCH") {
             if (Array.isArray(input.ids)) {
               const updated = await store.setResolved(doc, input.ids, {
@@ -764,7 +912,7 @@ export async function startPreviewServer(inputs, opts = {}) {
                 resolution: input.resolution,
                 by: "user",
               });
-              return sendJson(res, 200, { notes: updated });
+              return mutationResponse(200, { notes: updated });
             }
             if (typeof input.resolved === "boolean" || (input.resolution !== undefined && input.body === undefined)) {
               const updated = await store.setResolved(doc, input.id, {
@@ -772,18 +920,18 @@ export async function startPreviewServer(inputs, opts = {}) {
                 resolution: input.resolution,
                 by: "user",
               });
-              return sendJson(res, 200, updated);
+              return mutationResponse(200, updated);
             }
             const updated = await store.update(doc, input.id, input.body);
-            return sendJson(res, 200, updated);
+            return mutationResponse(200, updated);
           }
           if (req.method === "DELETE") {
             if (Array.isArray(input.ids)) {
               const result = await store.removeMany(doc, input.ids);
-              return sendJson(res, 200, result);
+              return mutationResponse(200, result);
             }
             await store.remove(doc, input.id, { eraserReplies: input.eraserReplies, eraserConfirmed: input.eraserConfirmed });
-            return sendJson(res, 200, { id: input.id });
+            return mutationResponse(200, { id: input.id });
           }
           if (input.action === "reply") {
             const savedReply = await store.reply(doc, input.id, input.body, {
@@ -791,7 +939,7 @@ export async function startPreviewServer(inputs, opts = {}) {
               resolve: Boolean(input.resolve),
               resolution: input.resolution,
             });
-            return sendJson(res, 201, savedReply);
+            return mutationResponse(201, savedReply);
           }
           if (target.page.revision === input.revision) {
             const source = await readFile(await policy.file(target.file), "utf8").catch((err) => {
@@ -804,7 +952,7 @@ export async function startPreviewServer(inputs, opts = {}) {
             }
           }
           const saved = await store.add(target.page, input);
-          return sendJson(res, 201, saved);
+          return mutationResponse(201, saved);
         } catch (err) {
           return sendJson(res, err.status || 500, { error: err.status ? err.message : "无法读写本地批注，请检查存储路径和权限。" });
         }
@@ -818,7 +966,11 @@ export async function startPreviewServer(inputs, opts = {}) {
         });
         res.write(": connected\n\n");
         clients.add(res);
-        req.on("close", () => clients.delete(res));
+        res.once("close", () => {
+          clients.delete(res);
+          if (!clients.size) closeAnnotationWatchers();
+        });
+        watchAnnotations();
         return;
       }
 
@@ -835,9 +987,7 @@ export async function startPreviewServer(inputs, opts = {}) {
         return;
       }
       if (pathname === "/_preview-assets/katex/katex.min.js") {
-        const payload = await loadStaticAsset(pathname, () => readFile(ASSET_PATHS.katexJs), "text/javascript; charset=utf-8");
-        sendEncoded(req, res, payload, "public, max-age=86400");
-        return;
+        return await serveStaticFile(req, res, ASSET_PATHS.katexJs, "text/javascript; charset=utf-8", "public, max-age=86400");
       }
       if (pathname.startsWith("/_preview-assets/katex/fonts/")) {
         const fontName = pathname.slice("/_preview-assets/katex/fonts/".length);
@@ -846,9 +996,7 @@ export async function startPreviewServer(inputs, opts = {}) {
           res.writeHead(403).end("Forbidden");
           return;
         }
-        const payload = await loadStaticAsset(pathname, () => readFile(fontPath), MIME[extname(fontPath)] || "application/octet-stream");
-        sendEncoded(req, res, payload, "public, max-age=31536000, immutable");
-        return;
+        return await serveStaticFile(req, res, fontPath, MIME[extname(fontPath)] || "application/octet-stream", "public, max-age=31536000, immutable");
       }
       if (pathname === "/_preview-assets/hljs.css") {
         const payload = await loadStaticAsset(pathname, () => getCombinedHljsCss(), "text/css; charset=utf-8");
@@ -856,19 +1004,13 @@ export async function startPreviewServer(inputs, opts = {}) {
         return;
       }
       if (pathname === "/_preview-assets/mermaid.min.js") {
-        const payload = await loadStaticAsset(pathname, () => readFile(ASSET_PATHS.mermaidJs), "text/javascript; charset=utf-8");
-        sendEncoded(req, res, payload, "public, max-age=86400");
-        return;
+        return await serveStaticFile(req, res, ASSET_PATHS.mermaidJs, "text/javascript; charset=utf-8", "public, max-age=86400");
       }
       if (pathname === "/_preview-assets/chart.umd.min.js") {
-        const payload = await loadStaticAsset(pathname, () => readFile(ASSET_PATHS.chartJs), "text/javascript; charset=utf-8");
-        sendEncoded(req, res, payload, "public, max-age=86400");
-        return;
+        return await serveStaticFile(req, res, ASSET_PATHS.chartJs, "text/javascript; charset=utf-8", "public, max-age=86400");
       }
       if (pathname === "/_preview-assets/vue.global.prod.js") {
-        const payload = await loadStaticAsset(pathname, () => readFile(ASSET_PATHS.vueJs), "text/javascript; charset=utf-8");
-        sendEncoded(req, res, payload, "public, max-age=86400");
-        return;
+        return await serveStaticFile(req, res, ASSET_PATHS.vueJs, "text/javascript; charset=utf-8", "public, max-age=86400");
       }
       if (pathname.startsWith("/_preview-assets/client/")) {
         const name = pathname.slice("/_preview-assets/client/".length);

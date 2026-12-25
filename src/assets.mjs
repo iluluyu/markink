@@ -1,5 +1,5 @@
-import { parse, NodeTypes } from "@vue/compiler-dom";
-import { MagicString } from "@vue/compiler-sfc";
+import { createRequire } from "node:module";
+import MagicString from "magic-string";
 import { compileVueTemplate } from "./vue-compiler.mjs";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { dirname, extname, relative, resolve, sep } from "node:path";
@@ -134,18 +134,25 @@ export function withResizeReporter(html) {
   return end < 0 ? html + resizeScript : html.slice(0, end) + resizeScript + html.slice(end);
 }
 
-function* elements(node) {
+const require = createRequire(import.meta.url);
+let compilerDom;
+export function getCompilerDom() {
+  return compilerDom ??= require("@vue/compiler-dom");
+}
+
+function* elements(node, NodeTypes) {
   for (const child of node.children || []) {
     if (child.type !== NodeTypes.ELEMENT) continue;
     yield child;
-    yield* elements(child);
+    yield* elements(child, NodeTypes);
   }
 }
 
 // Operate on exact attribute ranges, not strings that happen to look like
 // attributes in JS, :src, data-raw-md, comments or encoded srcdoc payloads.
 export function htmlElements(source) {
-  return elements(parse(source, { parseMode: "html", delimiters: ["\0{", "}\0"], onError() {} }));
+  const { parse, NodeTypes } = getCompilerDom();
+  return elements(parse(source, { parseMode: "html", delimiters: ["\0{", "}\0"], onError() {} }), NodeTypes);
 }
 
 export function createAssets({ policy, standalone = false, watchedFiles = new Set(), warnings = [] }) {
@@ -219,6 +226,7 @@ export function createAssets({ policy, standalone = false, watchedFiles = new Se
 
   async function html(source, dir, chain = new Set()) {
     if (!/<(?:img|image|use|script|style|iframe|link|source|video|audio|input)\b|\s(?:style|data-vue-island)\s*=/i.test(source)) return source;
+    const { NodeTypes } = getCompilerDom();
     const out = new MagicString(source);
     for (const node of htmlElements(source)) {
       const tag = node.tag.toLowerCase();

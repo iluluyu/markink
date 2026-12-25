@@ -1,8 +1,15 @@
-import { babelParse, compileScript, compileTemplate, MagicString, parse } from "@vue/compiler-sfc";
+import { createRequire } from "node:module";
+import MagicString from "magic-string";
+
+const require = createRequire(import.meta.url);
+let sfc;
+function getSfc() {
+  return sfc ??= require("@vue/compiler-sfc");
+}
 
 const filename = "markdown-widget.vue";
 function descriptorOf(source) {
-  const { descriptor, errors } = parse(source, { filename });
+  const { descriptor, errors } = getSfc().parse(source, { filename });
   if (errors.length) throw errors[0];
   return descriptor;
 }
@@ -14,6 +21,7 @@ function compileSetup(descriptor) {
   if (descriptor.scriptSetup.lang && descriptor.scriptSetup.lang !== "js") {
     throw new Error("离线组件仅支持 JavaScript <script setup>。");
   }
+  const { compileScript, babelParse } = getSfc();
   const compiled = compileScript(descriptor, { id: "md", genDefaultAs: "__mdComponent" });
   const body = new MagicString(compiled.content);
   const { program } = babelParse(compiled.content, { sourceType: "module" });
@@ -31,27 +39,49 @@ function compileSetup(descriptor) {
   return { code: body.toString(), bindings };
 }
 
-const MAX_CACHE = 512;
-const setupCache = new Map();
-const templateCache = new Map();
-const sfcCache = new Map();
-
-function memo(cache, key, compute) {
-  if (cache.has(key)) return cache.get(key);
-  const value = compute();
-  if (cache.size >= MAX_CACHE) cache.delete(cache.keys().next().value);
-  cache.set(key, value);
-  return value;
+// Charge UTF-8 payload bytes without serializing large compilation results.
+export function createLru(maxEntries, maxBytes, valueBytes = Buffer.byteLength) {
+  const entries = new Map();
+  let bytes = 0;
+  return (key, compute) => {
+    const hit = entries.get(key);
+    if (hit) {
+      entries.delete(key);
+      entries.set(key, hit);
+      return hit.value;
+    }
+    const value = compute();
+    const size = Buffer.byteLength(key) + valueBytes(value);
+    if (size > maxBytes) return value;
+    entries.set(key, { value, size });
+    bytes += size;
+    while (entries.size > maxEntries || bytes > maxBytes) {
+      const oldest = entries.keys().next().value;
+      bytes -= entries.get(oldest).size;
+      entries.delete(oldest);
+    }
+    return value;
+  };
 }
+
+function setupBytes({ code, bindings }) {
+  return bindings.reduce((size, name) => size + Buffer.byteLength(name), Buffer.byteLength(code));
+}
+
+const setupCache = createLru(32, 512 * 1024, setupBytes);
+const templateCache = createLru(64, 1024 * 1024);
+const sfcCache = createLru(32, 2 * 1024 * 1024, value =>
+  setupBytes(value) + Buffer.byteLength(value.template) + Buffer.byteLength(value.render) +
+  value.styles.reduce((size, style) => size + Buffer.byteLength(style.css) + 1, 0));
 
 export function compileVueSetup(rawCode) {
   if (!rawCode.trim()) return { code: "", bindings: [] };
-  return memo(setupCache, rawCode, () => compileSetup(descriptorOf(`<script setup>${rawCode}</script>`)));
+  return setupCache(rawCode, () => compileSetup(descriptorOf(`<script setup>${rawCode}</script>`)));
 }
 
 export function compileVueTemplate(source) {
-  return memo(templateCache, source, () => {
-    const { code, errors } = compileTemplate({ source, filename, id: "md", transformAssetUrls: false,
+  return templateCache(source, () => {
+    const { code, errors } = getSfc().compileTemplate({ source, filename, id: "md", transformAssetUrls: false,
       compilerOptions: { mode: "function" } });
     if (errors.length) throw errors[0];
     return code;
@@ -59,7 +89,7 @@ export function compileVueTemplate(source) {
 }
 
 export function compileVueSfc(raw) {
-  return memo(sfcCache, raw, () => {
+  return sfcCache(raw, () => {
     // A template-only fence still owns an island; it must not opt prose into Vue.
     const descriptor = descriptorOf(/^\s*<(?:template|script|style)\b/i.test(raw) ? raw : `<template>${raw}</template>`);
     if (descriptor.script) throw new Error("离线组件请使用 <script setup>。");

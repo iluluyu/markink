@@ -330,6 +330,16 @@ export async function buildHtmlDocument(input, opts = {}) {
     sessionStorage.removeItem(initialKey);
   }
   var es = new EventSource("/_events");
+  var opened = false;
+  es.addEventListener("open", function () {
+    if (opened) document.dispatchEvent(new CustomEvent("preview:sse-open"));
+    opened = true;
+  });
+  es.addEventListener("annotations", function (ev) {
+    var detail = {};
+    try { detail = JSON.parse(ev.data || "{}"); } catch (_) {}
+    document.dispatchEvent(new CustomEvent("preview:annotations", { detail: detail }));
+  });
   es.addEventListener("reload", function () {
     if (window.__MDP__ && window.__MDP__.isSourceBusy && window.__MDP__.isSourceBusy()) {
       if (window.__MDP__.markSourcePendingReload) window.__MDP__.markSourcePendingReload();

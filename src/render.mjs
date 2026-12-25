@@ -1,15 +1,15 @@
 import MarkdownIt from "markdown-it";
 import imageRule from "markdown-it/lib/rules_inline/image.mjs";
-import { compileVueSetup, compileVueSfc } from "./vue-compiler.mjs";
-import { NodeTypes } from "@vue/compiler-dom";
-import { MagicString } from "@vue/compiler-sfc";
-import { htmlElements } from "./assets.mjs";
-import katex from "katex";
-import hljs from "highlight.js";
+import { compileVueSetup, compileVueSfc, createLru } from "./vue-compiler.mjs";
+import MagicString from "magic-string";
+import { getCompilerDom, htmlElements } from "./assets.mjs";
+import hljs from "highlight.js/lib/core";
 import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
 import { resolve } from "node:path";
 
 export { compileVueSetup };
+const require = createRequire(import.meta.url);
 const digest = (text) => createHash("sha256").update(text).digest("hex");
 
 const MATH_ENVS = new Set([
@@ -47,6 +47,7 @@ const MEDIA_EMBED_EXT_RE = /\.(png|jpe?g|gif|webp|svg)$/i;
 
 function hasVueDirective(html) {
   if (!VUE_DIRECTIVE_RE.test(html)) return false;
+  const { NodeTypes } = getCompilerDom();
   for (const node of htmlElements(html)) {
     const tag = node.tag.toLowerCase();
     if (tag === "katex-math" || tag === "math-expand" || node.props.some(p => p.type === NodeTypes.DIRECTIVE)) return true;
@@ -66,28 +67,79 @@ function escapeAttr(str) {
   return escapeHtml(str).replaceAll("'", "&#39;");
 }
 
-const KATEX_CACHE_MAX = 2048;
-const katexCache = new Map();
+const hljsAliases = {
+  __proto__: null,
+  js: "javascript", jsx: "javascript", mjs: "javascript", cjs: "javascript",
+  ts: "typescript", tsx: "typescript", mts: "typescript", cts: "typescript",
+  py: "python", python3: "python", ipython: "python", gyp: "python", pycon: "python-repl",
+  sh: "bash", zsh: "bash", shell: "bash", console: "shell", shellsession: "shell",
+  yml: "yaml", md: "markdown", mkdown: "markdown", mkd: "markdown",
+  html: "xml", htm: "xml", xhtml: "xml", svg: "xml", vue: "xml", rss: "xml", atom: "xml",
+  "c++": "cpp", cc: "cpp", cxx: "cpp", hpp: "cpp", hh: "cpp", hxx: "cpp", "h++": "cpp", h: "c",
+  cs: "csharp", "c#": "csharp", fs: "fsharp", "f#": "fsharp", rb: "ruby", rs: "rust",
+  kt: "kotlin", kts: "kotlin", ktm: "kotlin", ktx: "kotlin", tex: "latex", docker: "dockerfile",
+  objc: "objectivec", "objective-c": "objectivec", ps: "powershell", ps1: "powershell", pwsh: "powershell",
+  pl: "perl", pm: "perl", hs: "haskell", ex: "elixir", exs: "elixir", erl: "erlang", jl: "julia",
+  toml: "ini", txt: "plaintext", text: "plaintext", jsonc: "json", json5: "json",
+  golang: "go", postgres: "pgsql", postgresql: "pgsql", gql: "graphql", proto: "protobuf",
+  bat: "dos", batch: "dos", cmd: "dos", patch: "diff", coffee: "coffeescript", vb: "vbnet",
+  adoc: "asciidoc", hbs: "handlebars", jinja: "django", make: "makefile", mk: "makefile",
+};
+const missingHljsLangs = new Set();
+
+function ensureHljsLanguage(lang) {
+  const name = lang.toLowerCase();
+  const canonical = hljsAliases[name] ?? name;
+  if (canonical.length > 64 || !/^[a-z0-9_-]+$/.test(canonical)) return null;
+  if (hljs.getLanguage(canonical)) return canonical;
+  if (missingHljsLangs.has(canonical)) return null;
+  try {
+    // The package export appends .js; an explicit suffix loads a deprecated .js.js shim.
+    const mod = require(`highlight.js/lib/languages/${canonical}`);
+    hljs.registerLanguage(canonical, mod);
+    return canonical;
+  } catch {
+    if (missingHljsLangs.size >= 128) missingHljsLangs.delete(missingHljsLangs.values().next().value);
+    missingHljsLangs.add(canonical);
+    return null;
+  }
+}
+
+// Core does not register the grammars used by embedded code automatically.
+function ensureEmbeddedLanguages(language, code) {
+  if (language === "dockerfile" || language === "shell") ensureHljsLanguage("bash");
+  if (language === "python-repl") ensureHljsLanguage("python");
+  if (language === "yaml" && code.includes("<%")) ensureHljsLanguage("ruby");
+  if (language === "javascript" || language === "typescript") {
+    if (code.includes("<") || code.includes("html`")) ensureHljsLanguage("xml");
+    if (code.includes("css`")) ensureHljsLanguage("css");
+    if (code.includes("gql`")) ensureHljsLanguage("graphql");
+  }
+  if (language === "markdown" && code.includes("<")) ensureHljsLanguage("xml");
+  if (language === "xml" || language === "markdown") {
+    if (/<script\b/i.test(code)) ensureHljsLanguage("javascript");
+    if (/<style\b/i.test(code)) ensureHljsLanguage("css");
+  }
+}
+
+const katexCache = createLru(256, 2 * 1024 * 1024);
 
 function renderKatex(tex, displayMode) {
   const trimmed = tex.trim();
   const key = `${displayMode ? "1" : "0"}\0${trimmed}`;
-  const hit = katexCache.get(key);
-  if (hit !== undefined) return hit;
-  let rendered;
-  try {
-    rendered = katex.renderToString(trimmed, {
-      displayMode,
-      throwOnError: false,
-      strict: false,
-      trust: true,
-    });
-  } catch (err) {
-    rendered = `<span class="math-error" title="${escapeHtml(err.message)}">${escapeHtml(tex)}</span>`;
-  }
-  if (katexCache.size >= KATEX_CACHE_MAX) katexCache.delete(katexCache.keys().next().value);
-  katexCache.set(key, rendered);
-  return rendered;
+  return katexCache(key, () => {
+    const katex = require("katex");
+    try {
+      return katex.renderToString(trimmed, {
+        displayMode,
+        throwOnError: false,
+        strict: false,
+        trust: true,
+      });
+    } catch (err) {
+      return `<span class="math-error" title="${escapeHtml(err.message)}">${escapeHtml(tex)}</span>`;
+    }
+  });
 }
 
 function isValidInlineMathOpen(src, pos) {
@@ -773,9 +825,11 @@ export function renderMarkdown(source, options = {}) {
       return `<div class="figure-block widget-frame html-live-widget" data-visual="widget" data-zoomable="true" data-html-live="true"${attrs} v-pre>${code}</div>\n`;
     }
 
+    const language = ensureHljsLanguage(lang);
     let highlighted;
-    if (lang && hljs.getLanguage(lang)) {
-      highlighted = hljs.highlight(code, { language: lang, ignoreIllegals: true }).value;
+    if (language) {
+      ensureEmbeddedLanguages(language, code);
+      highlighted = hljs.highlight(code, { language, ignoreIllegals: true }).value;
     } else {
       highlighted = escapeHtml(code);
     }
@@ -826,6 +880,7 @@ export function rewritePageLinks(html, { file, pagesByPath, resolveWiki, hrefFor
     return `href="${escapeHtml(hrefFor(index) + fragment)}" data-page-idx="${index}"`;
   };
   if (!/<a\s/i.test(html)) return html;
+  const { NodeTypes } = getCompilerDom();
   const out = new MagicString(html);
   for (const node of htmlElements(html)) {
     if (node.tag.toLowerCase() !== "a") continue;
