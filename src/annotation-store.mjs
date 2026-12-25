@@ -331,6 +331,23 @@ export function createAnnotationStore(dir, { baseDir = null, serveRoot = null, g
       });
       await syncDocIndex(doc);
     }); },
+    update(doc, id, body) { return mutate(async () => {
+      if (!validId(id) || typeof body !== "string" || body.length > 4000) {
+        throw failure("批注 ID 或内容无效（文字最多 4000 字符）。", 400);
+      }
+      const key = canonicalDoc(doc);
+      const updated = await history(key).update(`Update Markdown annotation ${id}`, (state) => {
+        const note = state.notes[noteIndex(state, key, id)];
+        if (note.kind !== "ink" && !body.trim()) {
+          throw failure("批注内容不能为空（最多 4000 字符）。", 400);
+        }
+        note.body = body.trim();
+        note.updatedAt = new Date().toISOString();
+        return { ...note, doc };
+      });
+      await syncDocIndex(doc);
+      return updated;
+    }); },
     reply(doc, annotationId, body) { return mutate(async () => {
       if (!validId(annotationId) || !text(body, 4000)) throw new Error("Invalid annotation ID or reply (max 4000 characters)");
       const key = canonicalDoc(doc);

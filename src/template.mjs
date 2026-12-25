@@ -334,7 +334,7 @@ export async function buildHtmlDocument(input, opts = {}) {
       if (window.__MDP__.markSourcePendingReload) window.__MDP__.markSourcePendingReload();
       return;
     }
-    if (document.body.matches('.review-has-draft, .review-picking, .review-inking')) {
+    if (document.body.matches('.review-has-draft, .review-editing, .review-picking, .review-inking')) {
       var status = document.getElementById('review-status');
       if (status) status.textContent = '源文已更新。可先保留草稿，刷新后重新选取位置。';
       return;

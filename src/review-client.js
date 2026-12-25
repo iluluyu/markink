@@ -45,6 +45,7 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
   let selected = null;
   let dragging = false;
   let draft = null;
+  let editingNoteId = null;
   let picking = false;
   let submitting = false;
   let snapshot = '';
@@ -742,8 +743,11 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
     const matches = meta.blocks.filter((b) => b.kind === note.anchor.kind && b.fingerprint === note.anchor.fingerprint);
     return matches.length === 1 && matches[0].section === note.anchor.section ? matches[0] : null;
   }
-  function deleteControls(note, card) {
+  function deleteControls(note, card, onEdit) {
     const controls = make('div', null, 'review-delete-controls');
+    const edit = make('button', '编辑', 'icon-btn review-edit');
+    edit.type = 'button';
+    edit.title = '编辑批注（也可双击批注内容）';
     const remove = make('button', '删除', 'icon-btn review-delete');
     remove.type = 'button';
     remove.title = '删除批注 / Delete annotation';
@@ -753,9 +757,12 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
     const cancel = make('button', '取消', 'icon-btn');
     yes.type = cancel.type = 'button';
     confirm.append(make('span', note.replies.length ? '删除批注及其回复？' : '删除这条批注？', 'review-meta'), yes, cancel);
-    controls.append(remove, confirm);
+    controls.append(edit, remove, confirm);
     controls.addEventListener('click', (event) => event.stopPropagation());
+    controls.addEventListener('dblclick', (event) => event.stopPropagation());
+    edit.addEventListener('click', () => { if (onEdit) onEdit(); });
     remove.addEventListener('click', () => {
+      edit.hidden = true;
       remove.hidden = true;
       confirm.hidden = false;
       // Focus the non-destructive action first.
@@ -763,6 +770,7 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
     });
     function dismiss() {
       confirm.hidden = true;
+      edit.hidden = false;
       remove.hidden = false;
       remove.focus();
     }
@@ -799,15 +807,19 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
     const target = block && blockEl(block.id);
     const at = note.caret ? caretRange(target, note.caret) : rangeFor(target, note);
     const canJump = target && (!note.caret || at);
+    let bodyEl;
+    let controlsEl;
     if (canJump) {
       card.classList.add('review-card-jump');
       const label = note.body || '未添加说明';
       const jump = make('button', label, 'review-note-body review-jump');
       jump.type = 'button';
-      jump.title = '在正文中查看';
+      jump.title = '单击定位正文 · 双击编辑批注';
       jump.setAttribute('aria-label', '定位批注：' + label);
+      bodyEl = jump;
       card.append(jump);
       card.addEventListener('click', (event) => {
+        if (card.classList.contains('is-editing')) return;
         // Keep text copy available when the user drags across an excerpt or reply.
         const selection = window.getSelection();
         if (event.detail && !selection.isCollapsed && card.contains(selection.anchorNode)) return;
@@ -833,8 +845,109 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
         scheduleCarets();
       });
     } else {
-      card.append(make('p', note.body || '未添加说明', 'review-note-body'), make('span', '原文已改动，位置待确认', 'review-meta'));
+      bodyEl = make('p', note.body || '未添加说明', 'review-note-body');
+      bodyEl.title = '双击编辑批注';
+      card.append(bodyEl, make('span', '原文已改动，位置待确认', 'review-meta'));
     }
+    function startEdit() {
+      if (submitting || card.classList.contains('is-editing')) return;
+      // Close any other open inline edit before opening this one.
+      list.querySelector('.review-edit-cancel')?.click();
+      editingNoteId = note.id;
+      document.body.classList.add('review-editing');
+      card.classList.add('is-editing');
+      bodyEl.hidden = true;
+      if (controlsEl) controlsEl.hidden = true;
+
+      const editForm = make('form', null, 'review-edit-form');
+      const textarea = make('textarea', null, 'review-edit-input');
+      textarea.value = note.body || '';
+      textarea.maxLength = 4000;
+      textarea.required = !note.ink;
+      textarea.placeholder = '修改批注内容…';
+      textarea.setAttribute('aria-label', '编辑批注内容');
+
+      const actions = make('div', null, 'review-actions review-edit-actions');
+      const hint = make('span', '⌘/Ctrl+Enter 保存', 'review-edit-hint');
+      const cancelBtn = make('button', '取消', 'icon-btn review-edit-cancel');
+      cancelBtn.type = 'button';
+      const saveBtn = make('button', '保存', 'icon-btn review-edit-save');
+      saveBtn.type = 'submit';
+      actions.append(hint, cancelBtn, saveBtn);
+      editForm.append(textarea, actions);
+      editForm.addEventListener('click', (event) => event.stopPropagation());
+      editForm.addEventListener('dblclick', (event) => event.stopPropagation());
+
+      function exitEdit(restoreFocus) {
+        editForm.remove();
+        bodyEl.hidden = false;
+        if (controlsEl) controlsEl.hidden = false;
+        card.classList.remove('is-editing');
+        if (editingNoteId === note.id) {
+          editingNoteId = null;
+          document.body.classList.remove('review-editing');
+        }
+        if (restoreFocus) bodyEl.focus?.({ preventScroll: true });
+      }
+
+      cancelBtn.addEventListener('click', () => { if (!saveBtn.disabled) exitEdit(true); });
+      textarea.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && !event.isComposing && !saveBtn.disabled) {
+          event.preventDefault();
+          event.stopPropagation();
+          exitEdit(true);
+        } else if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !saveBtn.disabled) {
+          event.preventDefault();
+          editForm.requestSubmit();
+        }
+      });
+
+      editForm.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        if (saveBtn.disabled) return;
+        const nextText = textarea.value.trim();
+        if (!note.ink && !nextText) {
+          textarea.focus();
+          return;
+        }
+        if (nextText === (note.body || '').trim()) {
+          exitEdit(true);
+          return;
+        }
+        saveBtn.disabled = cancelBtn.disabled = true;
+        saveBtn.textContent = '保存中…';
+        try {
+          const response = await fetch(api, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: note.id, body: textarea.value }),
+          });
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.error || '更新失败');
+          exitEdit(false);
+          snapshot = '';
+          etag = '';
+          status.textContent = '已更新批注。';
+          await refresh();
+        } catch (err) {
+          status.textContent = '更新失败：' + err.message;
+          saveBtn.disabled = cancelBtn.disabled = false;
+          saveBtn.textContent = '保存';
+          textarea.focus();
+        }
+      });
+
+      card.prepend(editForm);
+      textarea.focus();
+      textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    }
+
+    card.addEventListener('dblclick', (event) => {
+      if (event.target.closest('.review-reply, .review-delete-controls, .review-edit-form')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      startEdit();
+    });
     if (note.ink) card.append(make('span', inkLabel(note.ink), 'review-meta'));
     if (note.quote) card.append(make('blockquote', note.quote));
     if (note.caret) card.append(caretContext(note.caret));
@@ -843,11 +956,12 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
       thread.append(make('span', 'Agent 回复', 'review-meta'), make('p', reply.body));
       card.append(thread);
     }
-    card.append(deleteControls(note, card));
+    controlsEl = deleteControls(note, card, startEdit);
+    card.append(controlsEl);
     return card;
   }
   async function refresh() {
-    if (!enabled) return;
+    if (!enabled || editingNoteId) return;
     const version = ++refreshVersion;
     try {
       const response = await fetch(api, { headers: etag ? { 'If-None-Match': etag } : {} });
@@ -918,11 +1032,12 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
     highlight('preview-draft', []);
     highlight('preview-active-note', []);
     draft = null;
+    editingNoteId = null;
     input.value = '';
     form.hidden = true;
     $('review-draft-notice').hidden = true;
     save.disabled = false;
-    document.body.classList.remove('review-has-draft');
+    document.body.classList.remove('review-has-draft', 'review-editing');
     status.textContent = '';
     snapshot = '';
     etag = '';

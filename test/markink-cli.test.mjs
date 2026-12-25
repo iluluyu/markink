@@ -189,6 +189,14 @@ test("markink review subcommands work end-to-end", async () => {
       });
       assert.equal(post.status, 201);
       noteId = (await post.json()).id;
+
+      const patch = await fetch(`${server.url}/_annotations?doc=note.md`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Origin: server.url },
+        body: JSON.stringify({ id: noteId, body: "Clarify this sentence with a concrete example." }),
+      });
+      assert.equal(patch.status, 200);
+      assert.equal((await patch.json()).body, "Clarify this sentence with a concrete example.");
     } finally {
       await server.close();
     }
@@ -201,6 +209,7 @@ test("markink review subcommands work end-to-end", async () => {
     const annRes = JSON.parse(runBin("review", "annotations", md, "--brief", "--status", "open"));
     assert.equal(annRes.annotations.length, 1);
     assert.equal(annRes.annotations[0].id, noteId);
+    assert.match(annRes.annotations[0].preview, /concrete example/);
 
     const replyRes = JSON.parse(runBin("review", "reply", md, noteId, "Done, clarified."));
     assert.ok(replyRes.id);

@@ -654,13 +654,17 @@ export async function startPreviewServer(inputs, opts = {}) {
             }
             return sendJson(res, 200, notes, { ETag: tag });
           }
-          if (req.method !== "POST" && req.method !== "DELETE") return sendJson(res, 405, { error: "不支持此方法。" });
+          if (req.method !== "POST" && req.method !== "PATCH" && req.method !== "DELETE") return sendJson(res, 405, { error: "不支持此方法。" });
           if (req.headers.origin !== `http://${req.headers.host}` || !/^application\/json(?:\s*;|$)/i.test(req.headers["content-type"] || "")) {
             return sendJson(res, 403, { error: "只允许预览页面提交批注。" });
           }
           const input = await readJson(req);
           const target = (await snapshot()).documents.get(doc);
           if (!target) return sendJson(res, 404, { error: "文档不在预览范围内。" });
+          if (req.method === "PATCH") {
+            const updated = await store.update(doc, input.id, input.body);
+            return sendJson(res, 200, updated);
+          }
           if (req.method === "DELETE") {
             await store.remove(doc, input.id, { eraserReplies: input.eraserReplies, eraserConfirmed: input.eraserConfirmed });
             return sendJson(res, 200, { id: input.id });
