@@ -131,7 +131,10 @@ function buildSidebar(toc, docs) {
   return `<aside class="toc-sidebar" id="toc-sidebar" aria-label="文档导航">
     <div class="toc-header">
       <span class="toc-title">目录</span>
-      <button class="toc-close-btn" id="toc-close-btn" type="button" aria-label="收起目录" title="收起目录 (t)">✕</button>
+      <div class="toc-header-actions">
+        ${docs ? `<button class="toc-close-btn" id="toc-collapse-all" type="button" aria-label="全部折叠" title="全部折叠"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.5 8 3.5l3.5 3M4.5 9.5 8 12.5l3.5-3"/></svg></button>` : ""}
+        <button class="toc-close-btn" id="toc-close-btn" type="button" aria-label="收起目录" title="收起目录 (t)">✕</button>
+      </div>
     </div>
     <div class="toc-scroll">
       ${docs ? `<nav id="documents-list" aria-label="所有文档">${docs}</nav>`

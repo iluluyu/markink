@@ -72,18 +72,14 @@ export function documentsContent(pages, index, hrefFor) {
     const href = hrefFor(i);
     return `<li class="doc-row">
       <div class="doc-row-main">
-        ${disclosure(previewId, '预览 ' + page.title, current, 'doc-expand')}
-        <a class="doc-title" href="${href}" data-page-idx="${i}"${current ? ' aria-current="page"' : ''} title="${escapeHtml(page.title)}">${escapeHtml(page.title)}</a>
+        ${disclosure(previewId, '展开或折叠 ' + page.title, true, 'doc-expand')}
+        <a class="doc-title" href="${href}" data-page-idx="${i}"${current ? ' aria-current="page"' : ''} title="${escapeHtml(page.path || page.title)}">${escapeHtml(page.title)}</a>
         <span class="doc-relation"${relation ? ` title="${relation[1]}"` : ' hidden'}>${relation?.[0] || ''}</span>
       </div>
-      <div class="doc-branch" id="${previewId}"${current ? '' : ' hidden'}>
+      <div class="doc-branch" id="${previewId}">
         <div class="doc-outline toc-nav"${current ? ' id="toc-nav"' : ''}>
           ${outline.length ? outlineTree(outline, i, href) : '<span class="rail-hint">本篇无章节</span>'}
         </div>
-        ${page.excerpt || page.path ? `<details class="doc-preview"${current ? ' hidden' : ''}><summary>摘要</summary>
-          <span class="doc-path">${escapeHtml(page.path || '')}</span>
-          <p class="doc-excerpt">${escapeHtml(page.excerpt || '')}</p>
-        </details>` : ''}
       </div>
     </li>`;
   };

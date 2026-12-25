@@ -403,9 +403,11 @@ try {
   assert.equal(await subsection.isVisible(), false);
   await chapter.press('ArrowRight');
   assert.equal(await subsection.isVisible(), true);
-  await page.locator('.doc-expand').first().click();
   assert.equal(await page.locator('#doc-preview-0 .toc-link').first().isVisible(), true);
   await page.locator('.doc-expand').first().click();
+  assert.equal(await page.locator('#doc-preview-0 .toc-link').first().isVisible(), false);
+  await page.locator('.doc-expand').first().click();
+  assert.equal(await page.locator('#doc-preview-0 .toc-link').first().isVisible(), true);
   const table = paper.locator('.table-wrap').first();
   await page.setViewportSize({ width: 1280, height: 820 });
   await table.scrollIntoViewIfNeeded();

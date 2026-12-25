@@ -33,9 +33,66 @@
   }
 
   // The live reader and offline bundle share the same server-rendered tree.
+  var collapseAllBtn = document.getElementById('toc-collapse-all');
+  var foldedDocsKey = 'md-preview-folded-docs:' + location.pathname;
+  var COLLAPSE_ICON = 'M4.5 6.5 8 3.5l3.5 3M4.5 9.5 8 12.5l3.5-3';
+  var EXPAND_ICON = 'M4.5 5 8 8l3.5-3M4.5 9 8 12l3.5-3';
+
   function expand(button, open) {
+    if (!button) return;
     button.setAttribute('aria-expanded', String(open));
-    document.getElementById(button.getAttribute('aria-controls')).hidden = !open;
+    var panel = document.getElementById(button.getAttribute('aria-controls'));
+    if (panel) panel.hidden = !open;
+  }
+
+  function saveFoldedDocs() {
+    if (!docsNav) return;
+    var folded = [];
+    docsNav.querySelectorAll('.doc-row').forEach(function (row, i) {
+      var btn = row.querySelector('.doc-expand');
+      if (btn && btn.getAttribute('aria-expanded') === 'false') folded.push(i);
+    });
+    try {
+      if (folded.length) sessionStorage.setItem(foldedDocsKey, JSON.stringify(folded));
+      else sessionStorage.removeItem(foldedDocsKey);
+    } catch (_) {}
+  }
+
+  function syncCollapseAllBtn() {
+    if (!collapseAllBtn || !docsNav) return;
+    var buttons = Array.from(docsNav.querySelectorAll('.doc-expand'));
+    var anyOpen = buttons.some(function (b) { return b.getAttribute('aria-expanded') === 'true'; });
+    var label = anyOpen ? '全部折叠' : '全部展开';
+    collapseAllBtn.setAttribute('aria-label', label);
+    collapseAllBtn.title = label;
+    var path = collapseAllBtn.querySelector('path');
+    if (path) path.setAttribute('d', anyOpen ? COLLAPSE_ICON : EXPAND_ICON);
+  }
+
+  // Restore any manually folded folders across reloads while keeping all folders open by default.
+  if (docsNav) {
+    try {
+      var savedFolded = JSON.parse(sessionStorage.getItem(foldedDocsKey) || '[]');
+      if (Array.isArray(savedFolded) && savedFolded.length) {
+        var rowsInit = docsNav.querySelectorAll('.doc-row');
+        savedFolded.forEach(function (idx) {
+          if (idx !== activePageIdx && rowsInit[idx]) {
+            expand(rowsInit[idx].querySelector('.doc-expand'), false);
+          }
+        });
+      }
+    } catch (_) {}
+    syncCollapseAllBtn();
+  }
+
+  if (collapseAllBtn && docsNav) {
+    collapseAllBtn.addEventListener('click', function () {
+      var buttons = Array.from(docsNav.querySelectorAll('.doc-expand'));
+      var anyOpen = buttons.some(function (b) { return b.getAttribute('aria-expanded') === 'true'; });
+      buttons.forEach(function (btn) { expand(btn, !anyOpen); });
+      saveFoldedDocs();
+      syncCollapseAllBtn();
+    });
   }
 
   function activateDocument(idx, linksMatrix) {
@@ -49,7 +106,6 @@
     var rows = docsNav.querySelectorAll('.doc-row');
     var targetRow = rows[idx];
     var scroller = sidebar ? sidebar.querySelector('.toc-scroll') : null;
-    var beforeTop = targetRow && scroller ? targetRow.getBoundingClientRect().top : null;
 
     docsNav.querySelector('#toc-nav')?.removeAttribute('id');
     docsNav.querySelectorAll('.toc-link.active').forEach(function (a) {
@@ -62,13 +118,11 @@
       if (current) {
         title.setAttribute('aria-current', 'page');
         row.querySelector('.doc-outline').id = 'toc-nav';
+        // Keep all other folders persistently open like VS Code; only open target if it was manually folded.
         expand(row.querySelector('.doc-expand'), true);
       } else if (title.hasAttribute('aria-current')) {
         title.removeAttribute('aria-current');
-        expand(row.querySelector('.doc-expand'), false);
       }
-      var preview = row.querySelector('.doc-preview');
-      if (preview) preview.hidden = current;
       var incoming = getLinks(i).includes(idx);
       var relation = row.querySelector('.doc-relation');
       if (relation) {
@@ -77,13 +131,10 @@
         relation.title = incoming ? (out.has(i) ? '两份文档互相链接' : '这份文档链接到当前页') : '当前文档链接到这里';
       }
     });
+    saveFoldedDocs();
+    syncCollapseAllBtn();
 
-    // Keep the clicked row visually anchored instead of jumping when sibling branches toggle.
-    if (targetRow && scroller && beforeTop !== null) {
-      var afterTop = targetRow.getBoundingClientRect().top;
-      if (Math.abs(afterTop - beforeTop) > 1) {
-        scroller.scrollTop += afterTop - beforeTop;
-      }
+    if (targetRow && scroller && !scroller.matches(':hover')) {
       var rowRect = targetRow.querySelector('.doc-row-main').getBoundingClientRect();
       var viewRect = scroller.getBoundingClientRect();
       if (rowRect.top < viewRect.top) scroller.scrollTop += rowRect.top - viewRect.top - 8;
@@ -395,6 +446,10 @@
       var button = event.target.closest('.tree-toggle');
       if (button) {
         expand(button, button.getAttribute('aria-expanded') !== 'true');
+        if (button.classList.contains('doc-expand')) {
+          saveFoldedDocs();
+          syncCollapseAllBtn();
+        }
         return;
       }
       var link = event.target.closest('a');
@@ -429,6 +484,10 @@
       event.preventDefault();
       if (button && (button.getAttribute('aria-expanded') === 'true') !== right) {
         expand(button, right);
+        if (button.classList.contains('doc-expand')) {
+          saveFoldedDocs();
+          syncCollapseAllBtn();
+        }
       } else if (right) {
         row.querySelector('ul a')?.focus();
       } else {

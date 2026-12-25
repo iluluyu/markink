@@ -79,6 +79,8 @@ test("markink server serves gzipped HTML, cached ETag assets (304), dual hljs CS
       const html = await htmlRes.text();
       assert.match(html, /defaultTheme":"dark"/);
       assert.match(html, /Page A/);
+      assert.match(html, /id="toc-collapse-all"/);
+      assert.match(html, /id="doc-preview-1">\s*<div class="doc-outline/);
 
       const cssRes1 = await fetch(`${server.url}/_preview-assets/hljs.css`);
       assert.equal(cssRes1.status, 200);

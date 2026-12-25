@@ -186,7 +186,7 @@ test("multi-page directory preview and standalone bundle support page switcher a
     const bundled = await readFile(outPath, "utf8");
     assert.match(bundled, /class="toc-title">目录</);
     assert.match(bundled, /class="doc-branch" id="doc-preview-0">\s*<div class="doc-outline toc-nav" id="toc-nav">/);
-    assert.match(bundled, /class="doc-branch" id="doc-preview-2" hidden>/);
+    assert.match(bundled, /class="doc-branch" id="doc-preview-2">/);
     assert.match(bundled, /id="documents-list"/);
     assert.match(bundled, /id="doc-picker-trigger"/);
     assert.doesNotMatch(bundled, /id="workspace-rail"/);
@@ -226,7 +226,8 @@ test("CLI export uses the explicit root for wiki links and document paths", asyn
   assert.equal(result.status, 0, result.stderr);
   const html = await readFile(out, "utf8");
   assert.match(html, /<a class="wiki-link" href="#p=1#results" data-page-idx="1" data-raw-md="\[\[docs\/target#Results\|Root link\]\]">Root link<\/a>/);
-  assert.match(html, /<span class="doc-path">docs\/target\.md<\/span>/);
+  assert.match(html, /title="docs\/target\.md"/);
+  assert.match(html, /"path":"docs\/target\.md"/);
 });
 
 test("inlined images preserve dollar sequences in attributes", async (t) => {
