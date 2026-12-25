@@ -90,7 +90,7 @@ Common options:
 
 ## Companion Tools
 
-- [**TeXV**](https://github.com/iluluyu/texv) (`npm install -g texv`): local-first LaTeX & PDF SyncTeX review canvas that shares `designs/rev/` history with MarkInk and supports mixed TeX + Markdown multi-paper tabs.
+- [**TeXInk**](https://github.com/iluluyu/texink) (`npm install -g texink`): local-first LaTeX & PDF SyncTeX review canvas that shares `designs/rev/` history with MarkInk and supports mixed TeX + Markdown multi-paper tabs.
 - [**stylus**](https://github.com/iluluyu/stylus): Agent Skills collection including `markdown-preview` and `tex-preview` workflows.
 
 ## Testing
