@@ -214,9 +214,74 @@ test("markink review subcommands work end-to-end", async () => {
     const replyRes = JSON.parse(runBin("review", "reply", md, noteId, "Done, clarified."));
     assert.ok(replyRes.id);
     assert.equal(replyRes.body, "Done, clarified.");
+    assert.equal(replyRes.author, "agent");
 
     const after = JSON.parse(runBin("review", "annotations", md, "--status", "open"));
     assert.equal(after.annotations.length, 0);
+
+    // Multi-turn user follow-up reopens status to "open" for the next Agent round,
+    // then Agent replies with --resolve, and batch complete/delete APIs work atomically.
+    const server2 = await startPreviewServer([md], { port: 0 });
+    let secondNoteId;
+    try {
+      const userFollowUp = await fetch(`${server2.url}/_annotations?doc=note.md`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: server2.url },
+        body: JSON.stringify({ action: "reply", id: noteId, body: "Can we also add a formula?" }),
+      });
+      assert.equal(userFollowUp.status, 201);
+      assert.equal((await userFollowUp.json()).author, "user");
+
+      const reopenedForAgent = JSON.parse(runBin("review", "annotations", md, "--status", "open"));
+      assert.equal(reopenedForAgent.annotations.length, 1);
+      assert.equal(reopenedForAgent.annotations[0].replies.length, 2);
+
+      const resolvedReply = JSON.parse(runBin("review", "reply", md, noteId, "Added Eq. (1) in section 2.", "--resolve"));
+      assert.equal(resolvedReply.resolved, true);
+      assert.equal(resolvedReply.resolution, "Added Eq. (1) in section 2.");
+
+      const resolvedList = JSON.parse(runBin("review", "annotations", md, "--status", "resolved"));
+      assert.equal(resolvedList.annotations.length, 1);
+      assert.equal(resolvedList.annotations[0].resolution, "Added Eq. (1) in section 2.");
+
+      runBin("review", "reopen", md, noteId);
+      runBin("review", "resolve", md, noteId, "Verified final wording.");
+      const customResolved = JSON.parse(runBin("review", "annotations", md, "--status", "resolved"));
+      assert.equal(customResolved.annotations[0].resolution, "Verified final wording.");
+
+      // Add a second note and test batch resolve + batch delete via HTTP API
+      const html2 = await (await fetch(server2.url)).text();
+      const meta2 = JSON.parse(html2.match(/id="review-data">([^<]+)/)[1]);
+      const target2 = meta2.blocks.find((b) => b.start === 3);
+      const post2 = await fetch(`${server2.url}/_annotations?doc=note.md`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: server2.url },
+        body: JSON.stringify({ kind: "point", block: target2.id, revision: meta2.revision, body: "Second note." }),
+      });
+      assert.equal(post2.status, 201);
+      secondNoteId = (await post2.json()).id;
+
+      const batchResolve = await fetch(`${server2.url}/_annotations?doc=note.md`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Origin: server2.url },
+        body: JSON.stringify({ ids: [noteId, secondNoteId], resolved: true }),
+      });
+      assert.equal(batchResolve.status, 200);
+      assert.equal((await batchResolve.json()).notes.length, 2);
+
+      const batchDelete = await fetch(`${server2.url}/_annotations?doc=note.md`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json", Origin: server2.url },
+        body: JSON.stringify({ ids: [noteId, secondNoteId] }),
+      });
+      assert.equal(batchDelete.status, 200);
+      assert.equal((await batchDelete.json()).ids.length, 2);
+
+      const finalNotes = await (await fetch(`${server2.url}/_annotations?doc=note.md`)).json();
+      assert.equal(finalNotes.length, 0);
+    } finally {
+      await server2.close();
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

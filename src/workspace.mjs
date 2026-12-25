@@ -112,10 +112,53 @@ export function buildReviewRail(current) {
   return `<aside class="workspace-rail" id="workspace-rail" aria-labelledby="review-title">
     <div class="rail-top">
       <h2 id="review-title">批注<span class="rail-badge" id="review-count"></span></h2>
-      <button class="icon-btn" id="review-point" type="button" aria-pressed="false">
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3 8h10M8 3v10"/></svg><span>添加插入点</span>
-      </button>
-      <button type="button" class="toc-close-btn" id="rail-close" aria-label="收起批注">✕</button>
+      <div class="rail-top-actions">
+        <button class="icon-btn rail-icon-btn" id="review-point" type="button" aria-pressed="false" aria-label="添加插入点" title="插入点批注">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 8h10M8 3v10"/></svg>
+        </button>
+        <button class="icon-btn rail-icon-btn" id="review-select-toggle" type="button" aria-pressed="false" aria-label="批量操作" title="批量完成 / 删除" hidden>
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2.5"/><path d="m5.5 8 1.8 1.8L10.8 6"/></svg>
+        </button>
+        <button type="button" class="toc-close-btn" id="rail-close" aria-label="收起批注" title="收起批注">✕</button>
+      </div>
+    </div>
+    <div class="review-toolbar" id="review-toolbar" hidden>
+      <div class="review-tabs" id="review-filter-bar" role="tablist" aria-label="批注状态筛选">
+        <button type="button" class="review-tab active" data-filter="active" role="tab" aria-selected="true" title="待处理批注">
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/></svg>
+          <span>待办</span><span class="review-tab-count" id="review-active-count">0</span>
+        </button>
+        <button type="button" class="review-tab" data-filter="resolved" role="tab" aria-selected="false" title="已完成批注">
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="m5.5 8.1 1.7 1.7 3.3-3.5"/></svg>
+          <span>已完成</span><span class="review-tab-count" id="review-resolved-count">0</span>
+        </button>
+      </div>
+      <div class="review-batch-bar" id="review-batch-bar" hidden>
+        <button type="button" class="icon-btn review-batch-all" id="review-batch-all" aria-label="全选" title="全选 / 取消全选">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2.5"/><path class="batch-check-mark" d="m5.5 8 1.8 1.8L10.8 6"/></svg>
+          <span id="review-batch-count">0</span>
+        </button>
+        <div class="review-batch-actions" id="review-batch-actions">
+          <button type="button" class="icon-btn rail-icon-btn review-batch-resolve" id="review-batch-resolve" aria-label="批量完成" title="批量完成" disabled>
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.75"/><path d="m5.4 8.1 1.8 1.8 3.4-3.6"/></svg>
+          </button>
+          <button type="button" class="icon-btn rail-icon-btn review-batch-delete" id="review-batch-delete" aria-label="批量删除" title="批量删除" disabled>
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5h10M6 4.5V3.3a.8.8 0 0 1 .8-.8h2.4a.8.8 0 0 1 .8.8v1.2M4.5 4.5l.6 8.2a1 1 0 0 0 1 .8h3.8a1 1 0 0 0 1-.8l.6-8.2"/></svg>
+          </button>
+          <button type="button" class="icon-btn rail-icon-btn" id="review-batch-exit" aria-label="退出批量" title="退出批量">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg>
+          </button>
+        </div>
+        <div class="review-batch-confirm" id="review-batch-confirm" hidden>
+          <span class="review-meta" id="review-batch-confirm-msg"></span>
+          <button type="button" class="icon-btn rail-icon-btn review-delete-confirm-yes" id="review-batch-confirm-yes" aria-label="确认批量删除" title="确认删除">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3.5 8.2 3 3 6-6.2"/></svg>
+          </button>
+          <button type="button" class="icon-btn rail-icon-btn" id="review-batch-confirm-no" aria-label="取消" title="取消">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg>
+          </button>
+        </div>
+      </div>
     </div>
     <section id="review-panel" class="rail-content">
       <p class="rail-hint review-status" id="review-status" aria-live="polite"></p>

@@ -265,7 +265,21 @@
     });
   }
 
-  // Selection floating copy button (also works when review annotation bar is not showing!)
+  function flashButtonLabel(btn, doneText, delayMs, onDone) {
+    if (!btn) return;
+    var span = btn.querySelector('span');
+    var target = span || btn;
+    var prev = target.dataset.origLabel || target.textContent;
+    target.dataset.origLabel = prev;
+    target.textContent = doneText;
+    clearTimeout(btn._flashTimer);
+    btn._flashTimer = setTimeout(function () {
+      target.textContent = prev;
+      if (onDone) onDone();
+    }, delayMs || 1100);
+  }
+
+  // Selection floating copy buttons (also works when review annotation bar is not showing!)
   var copySelBtn = document.getElementById('copy-selection-md');
   if (copySelBtn) {
     copySelBtn.addEventListener('click', function () {
@@ -273,11 +287,17 @@
       if (!sel || !sel.rangeCount || sel.isCollapsed) return;
       var md = rangeToMarkdown(sel.getRangeAt(0));
       if (!md) return;
-      copyText(md).then(function () {
-        var prev = copySelBtn.textContent;
-        copySelBtn.textContent = '已复制';
-        setTimeout(function () { copySelBtn.textContent = prev; }, 1200);
-      });
+      copyText(md).then(function () { flashButtonLabel(copySelBtn, '已复制', 1100); });
+    });
+  }
+  var copySelTextBtn = document.getElementById('copy-selection-text');
+  if (copySelTextBtn) {
+    copySelTextBtn.addEventListener('click', function () {
+      var sel = window.getSelection();
+      if (!sel || !sel.rangeCount || sel.isCollapsed) return;
+      var plain = sel.toString();
+      if (!plain) return;
+      copyText(plain).then(function () { flashButtonLabel(copySelTextBtn, '已复制', 1100); });
     });
   }
 
@@ -285,7 +305,34 @@
   var copyFloat = document.getElementById('copy-float-bar');
   var selectionBar = document.getElementById('selection-bar');
   var draggingSel = false;
-  function placeCopyFloat() {
+  function getActivePaperRange() {
+    var sel = window.getSelection();
+    var mdRoot = document.getElementById('md-content');
+    if (!sel || !sel.rangeCount || sel.isCollapsed || !mdRoot) return null;
+    var range = sel.getRangeAt(0);
+    if (!mdRoot.contains(range.commonAncestorContainer) || !range.toString().trim()) return null;
+    var anc = range.commonAncestorContainer.nodeType === 1 ? range.commonAncestorContainer : range.commonAncestorContainer.parentElement;
+    if (anc && anc.closest('input, textarea, .widget-frame')) return null;
+    return range;
+  }
+  function hitSelectionRange(range, event) {
+    var x = event.clientX;
+    var y = event.clientY;
+    var rects = Array.from(range.getClientRects()).filter(function (r) { return r.width > 0 && r.height > 0; });
+    if (rects.some(function (r) { return x >= r.left - 14 && x <= r.right + 14 && y >= r.top - 12 && y <= r.bottom + 12; })) {
+      return true;
+    }
+    var box = range.getBoundingClientRect();
+    if (box.width > 0 && box.height > 0 && x >= box.left - 10 && x <= box.right + 10 && y >= box.top - 10 && y <= box.bottom + 10) {
+      return true;
+    }
+    try {
+      return event.target instanceof Node && range.intersectsNode(event.target);
+    } catch (_) {
+      return false;
+    }
+  }
+  function placeCopyFloat(anchorPoint) {
     if (!copyFloat) return;
     if (draggingSel || document.body.classList.contains('review-inking') || document.body.classList.contains('review-picking') || document.body.classList.contains('lightbox-open')) {
       copyFloat.hidden = true;
@@ -295,19 +342,8 @@
       copyFloat.hidden = true;
       return;
     }
-    var sel = window.getSelection();
-    var mdRoot = document.getElementById('md-content');
-    if (!sel || !sel.rangeCount || sel.isCollapsed || !mdRoot) {
-      copyFloat.hidden = true;
-      return;
-    }
-    var range = sel.getRangeAt(0);
-    if (!mdRoot.contains(range.commonAncestorContainer) || !range.toString().trim()) {
-      copyFloat.hidden = true;
-      return;
-    }
-    var anc = range.commonAncestorContainer.nodeType === 1 ? range.commonAncestorContainer : range.commonAncestorContainer.parentElement;
-    if (anc && anc.closest('input, textarea, .widget-frame')) {
+    var range = getActivePaperRange();
+    if (!range) {
       copyFloat.hidden = true;
       return;
     }
@@ -317,26 +353,56 @@
       return;
     }
     copyFloat.hidden = false;
-    var first = rects[0];
     var w = copyFloat.offsetWidth;
     var h = copyFloat.offsetHeight;
-    var left = Math.max(8, Math.min(first.left, document.documentElement.clientWidth - w - 8));
-    var top = first.top - h - 8 >= 52 ? first.top - h - 8 : Math.min(rects[rects.length - 1].bottom + 8, window.innerHeight - h - 8);
-    copyFloat.style.left = left + 'px';
-    copyFloat.style.top = top + 'px';
+    var left, top;
+    if (anchorPoint) {
+      left = Math.max(8, Math.min(anchorPoint.x - w / 2, document.documentElement.clientWidth - w - 8));
+      top = anchorPoint.y - h - 10 >= 52 ? anchorPoint.y - h - 10 : Math.min(anchorPoint.y + 12, window.innerHeight - h - 8);
+    } else {
+      var first = rects[0];
+      left = Math.max(8, Math.min(first.left, document.documentElement.clientWidth - w - 8));
+      top = first.top - h - 8 >= 52 ? first.top - h - 8 : Math.min(rects[rects.length - 1].bottom + 8, window.innerHeight - h - 8);
+    }
+    copyFloat.style.left = Math.round(left) + 'px';
+    copyFloat.style.top = Math.round(top) + 'px';
   }
   if (copyFloat) {
     copyFloat.addEventListener('mousedown', function (e) { e.preventDefault(); });
-    copyFloat.querySelector('button').addEventListener('click', function () {
-      var sel = window.getSelection();
-      if (!sel || !sel.rangeCount || sel.isCollapsed) return;
-      var md = rangeToMarkdown(sel.getRangeAt(0));
-      if (!md) return;
-      var btn = copyFloat.querySelector('button');
-      copyText(md).then(function () {
-        btn.textContent = '已复制';
-        setTimeout(function () { btn.textContent = '复制 MD'; copyFloat.hidden = true; }, 1100);
+    copyFloat.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+    var copyFloatMdBtn = document.getElementById('copy-float-md') || copyFloat.querySelector('button');
+    if (copyFloatMdBtn) {
+      copyFloatMdBtn.addEventListener('click', function () {
+        var sel = window.getSelection();
+        if (!sel || !sel.rangeCount || sel.isCollapsed) return;
+        var md = rangeToMarkdown(sel.getRangeAt(0));
+        if (!md) return;
+        copyText(md).then(function () {
+          flashButtonLabel(copyFloatMdBtn, '已复制', 1100, function () { copyFloat.hidden = true; });
+        });
       });
+    }
+    var copyFloatTextBtn = document.getElementById('copy-float-text');
+    if (copyFloatTextBtn) {
+      copyFloatTextBtn.addEventListener('click', function () {
+        var sel = window.getSelection();
+        if (!sel || !sel.rangeCount || sel.isCollapsed) return;
+        var plain = sel.toString();
+        if (!plain) return;
+        copyText(plain).then(function () {
+          flashButtonLabel(copyFloatTextBtn, '已复制', 1100, function () { copyFloat.hidden = true; });
+        });
+      });
+    }
+    // Suppress native browser context menu (especially in Edge/Chrome) when right-clicking
+    // active text selections handled by the copy pill; Shift+Right-Click preserves native menu.
+    paper.addEventListener('contextmenu', function (e) {
+      if (e.defaultPrevented || e.shiftKey) return;
+      if (document.body.classList.contains('review-inking') || document.body.classList.contains('review-picking')) return;
+      var range = getActivePaperRange();
+      if (!range || !hitSelectionRange(range, e)) return;
+      e.preventDefault();
+      placeCopyFloat({ x: e.clientX, y: e.clientY });
     });
     paper.addEventListener('pointerdown', function (e) {
       if (e.button === 0) { draggingSel = true; copyFloat.hidden = true; }
@@ -344,13 +410,13 @@
     window.addEventListener('pointerup', function () {
       if (!draggingSel) return;
       draggingSel = false;
-      requestAnimationFrame(placeCopyFloat);
+      requestAnimationFrame(function () { placeCopyFloat(); });
     });
     document.addEventListener('selectionchange', function () {
-      if (!draggingSel) requestAnimationFrame(placeCopyFloat);
+      if (!draggingSel) requestAnimationFrame(function () { placeCopyFloat(); });
     });
-    window.addEventListener('scroll', placeCopyFloat, { passive: true });
-    document.addEventListener('preview:geometry', placeCopyFloat);
+    window.addEventListener('scroll', function () { placeCopyFloat(); }, { passive: true });
+    document.addEventListener('preview:geometry', function () { placeCopyFloat(); });
   }
 
   // Code block hover copy

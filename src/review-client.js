@@ -20,6 +20,22 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
   const touch = matchMedia('(pointer: coarse)');
   const status = $('review-status');
   const list = $('review-list');
+  const toolbar = $('review-toolbar');
+  const filterBar = $('review-filter-bar');
+  const activeCountEl = $('review-active-count');
+  const resolvedCountEl = $('review-resolved-count');
+  const selectToggle = $('review-select-toggle');
+  const batchBar = $('review-batch-bar');
+  const batchAllBtn = $('review-batch-all');
+  const batchCountEl = $('review-batch-count');
+  const batchActions = $('review-batch-actions');
+  const batchResolveBtn = $('review-batch-resolve');
+  const batchDeleteBtn = $('review-batch-delete');
+  const batchExitBtn = $('review-batch-exit');
+  const batchConfirm = $('review-batch-confirm');
+  const batchConfirmMsg = $('review-batch-confirm-msg');
+  const batchConfirmYes = $('review-batch-confirm-yes');
+  const batchConfirmNo = $('review-batch-confirm-no');
   let api = '/_annotations?doc=' + encodeURIComponent(meta.doc || '');
   let draftKey = 'preview-draft:' + (meta.doc || '');
   const blockSelector = '[data-review-block]';
@@ -46,6 +62,12 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
   let dragging = false;
   let draft = null;
   let editingNoteId = null;
+  let replyingNoteId = null;
+  let resolvingNoteId = null;
+  let filterMode = 'active';
+  let batchMode = false;
+  let selectedIds = new Set();
+  let allNotes = [];
   let picking = false;
   let submitting = false;
   let snapshot = '';
@@ -61,6 +83,61 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
   marker.hidden = true;
   document.body.append(marker);
 
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const ICONS = {
+    check: '<circle cx="8" cy="8" r="5.75"/><path d="m5.4 8.1 1.8 1.8 3.4-3.6"/>',
+    checkSolid: '<circle cx="8" cy="8" r="6" fill="currentColor" stroke="none"/><path d="m5.3 8.1 1.8 1.8 3.6-3.7" stroke="var(--bg-paper)" stroke-width="1.8"/>',
+    reopen: '<path d="M3.5 6.5h6a3.5 3.5 0 1 1 0 7H6.5"/><path d="M5.8 4 3.3 6.5 5.8 9"/>',
+    reply: '<path d="M6.5 4.2 3 7.5l3.5 3.3"/><path d="M3.4 7.5h5.8a3.8 3.8 0 0 1 3.8 3.8v.7"/>',
+    edit: '<path d="M11.3 2.7a1.5 1.5 0 0 1 2.1 2.1L6 12.2l-3 .8.8-3z"/>',
+    trash: '<path d="M3 4.5h10M6 4.5V3.3a.8.8 0 0 1 .8-.8h2.4a.8.8 0 0 1 .8.8v1.2M4.5 4.5l.6 8.2a1 1 0 0 0 1 .8h3.8a1 1 0 0 0 1-.8l.6-8.2"/>',
+    send: '<path d="M2.5 8 13.5 3l-2.6 10-3.1-3.1L2.5 8Z"/><path d="M7.8 9.9 13.5 3"/>',
+    close: '<path d="m4 4 8 8M12 4l-8 8"/>',
+    confirmCheck: '<path d="m3.5 8.2 3 3 6-6.2"/>',
+    agent: '<path d="M8 2.2 9.4 6l3.8 1.4-3.8 1.4L8 12.6 6.6 8.8 2.8 7.4 6.6 6z"/>',
+    user: '<circle cx="8" cy="5.5" r="2.4"/><path d="M3.5 13c.7-2.2 2.4-3.3 4.5-3.3s3.8 1.1 4.5 3.3"/>',
+    box: '<rect x="2.5" y="2.5" width="11" height="11" rx="2.5"/>',
+    boxChecked: '<rect x="2.5" y="2.5" width="11" height="11" rx="2.5" fill="currentColor" stroke="currentColor"/><path d="m5.3 8.1 1.8 1.8 3.6-3.7" stroke="var(--bg-paper)" stroke-width="1.8"/>',
+  };
+  function svgIcon(name, size = 14) {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('width', String(size));
+    svg.setAttribute('height', String(size));
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.5');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.innerHTML = ICONS[name] || '';
+    return svg;
+  }
+  function iconButton(iconName, label, cls, title = label) {
+    const btn = make('button', null, 'icon-btn ' + (cls || ''));
+    btn.type = 'button';
+    btn.setAttribute('aria-label', label);
+    btn.title = title;
+    btn.append(svgIcon(iconName, 14));
+    return btn;
+  }
+  function isInteracting() {
+    return Boolean(editingNoteId || replyingNoteId || resolvingNoteId);
+  }
+  function syncEditingClass() {
+    document.body.classList.toggle('review-editing', isInteracting());
+  }
+
+  let statusTimer = 0;
+  function flashStatus(msg, persist = false) {
+    clearTimeout(statusTimer);
+    status.textContent = msg;
+    if (msg && !persist) {
+      statusTimer = setTimeout(() => {
+        if (status.textContent === msg) status.textContent = '';
+      }, 2800);
+    }
+  }
   function make(tag, value, cls) {
     const node = document.createElement(tag);
     if (value != null) node.textContent = value;
@@ -84,7 +161,10 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
       selectionBar.hidden = true;
     }
     point.setAttribute('aria-pressed', String(on));
-    point.querySelector('span').textContent = on ? '取消定位' : '添加插入点';
+    const pointSpan = point.querySelector('span');
+    if (pointSpan) pointSpan.textContent = on ? '取消定位' : '添加插入点';
+    point.setAttribute('aria-label', on ? '取消定位' : '添加插入点');
+    point.title = on ? '取消定位' : '插入点批注';
     const label = on ? '取消定位' : '批注';
     railToggle.querySelector('.btn-label').textContent = label;
     railToggle.setAttribute('aria-label', label);
@@ -113,7 +193,24 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
     selected = { anchor: { kind: 'quote', block: Number(block.dataset.reviewBlock), quote: text, start: offset, end: offset + text.length },
       range: range.cloneRange() };
   }
-  function placeShortcut() {
+  function hitRange(range, event) {
+    const x = event.clientX;
+    const y = event.clientY;
+    const rects = [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0);
+    if (rects.some((r) => x >= r.left - 14 && x <= r.right + 14 && y >= r.top - 12 && y <= r.bottom + 12)) {
+      return true;
+    }
+    const box = range.getBoundingClientRect();
+    if (box.width > 0 && box.height > 0 && x >= box.left - 12 && x <= box.right + 12 && y >= box.top - 12 && y <= box.bottom + 12) {
+      return true;
+    }
+    try {
+      return event.target instanceof Node && range.intersectsNode(event.target);
+    } catch {
+      return false;
+    }
+  }
+  function placeShortcut(anchorPoint) {
     if (!selected || dragging) {
       selectionBar.hidden = true;
       return;
@@ -127,39 +224,56 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
       return;
     }
     selectionBar.hidden = false;
-    const first = rects[0];
-    const last = rects.at(-1);
     const { offsetHeight: height, offsetWidth: width } = selectionBar;
     const maxLeft = document.documentElement.clientWidth - width - 8;
-    const leftFor = (rect) => Math.max(8, Math.min(rect.left, maxLeft));
-    const above = first.top - height - 7;
-    const below = last.bottom + 7;
-    const useAbove = above >= 8 && (!touch.matches || below + height > bottomEdge) &&
-      !bounds.some((box) => above < box.bottom && above + height > box.top && leftFor(first) < box.right && leftFor(first) + width > box.left);
-    const left = leftFor(useAbove ? first : last);
-    let top = Math.max(8, Math.min(useAbove ? above : below, bottomEdge - height));
+    let left;
+    let top;
+    if (anchorPoint) {
+      left = Math.max(8, Math.min(anchorPoint.x - width / 2, maxLeft));
+      const abovePtr = anchorPoint.y - height - 10;
+      const belowPtr = anchorPoint.y + 12;
+      const useAbovePtr = abovePtr >= 8 &&
+        !bounds.some((box) => abovePtr < box.bottom && abovePtr + height > box.top && left < box.right && left + width > box.left);
+      top = Math.max(8, Math.min(useAbovePtr ? abovePtr : belowPtr, bottomEdge - height));
+    } else {
+      const first = rects[0];
+      const last = rects.at(-1);
+      const leftFor = (rect) => Math.max(8, Math.min(rect.left, maxLeft));
+      const above = first.top - height - 7;
+      const below = last.bottom + 7;
+      const useAbove = above >= 8 && (!touch.matches || below + height > bottomEdge) &&
+        !bounds.some((box) => above < box.bottom && above + height > box.top && leftFor(first) < box.right && leftFor(first) + width > box.left);
+      left = leftFor(useAbove ? first : last);
+      top = Math.max(8, Math.min(useAbove ? above : below, bottomEdge - height));
+    }
     for (const box of bounds) {
       if (top < box.bottom && top + height > box.top && left < box.right && left + width > box.left) top = box.bottom + 6;
     }
-    selectionBar.style.left = left + 'px';
-    selectionBar.style.top = top + 'px';
+    selectionBar.style.left = Math.round(left) + 'px';
+    selectionBar.style.top = Math.round(top) + 'px';
   }
   function updateSelection() {
     capture();
     placeShortcut();
   }
   document.addEventListener('selectionchange', updateSelection);
-  paper.addEventListener('contextmenu', (event) => {
-    capture();
-    if (!selected || !blockEl(selected.anchor.block).contains(event.target)) return;
-    const inSelection = [...selected.range.getClientRects()].some((r) =>
-      event.clientX >= r.left - 2 && event.clientX <= r.right + 2 &&
-      event.clientY >= r.top - 2 && event.clientY <= r.bottom + 2);
-    if (!inSelection) return;
-    // The annotation action owns this selection; leave native menus elsewhere alone.
+  selectionBar.addEventListener('contextmenu', (event) => {
     event.preventDefault();
-    placeShortcut();
   });
+  // Capture-phase contextmenu prevents Edge/Chrome native right-click menu from overlapping
+  // the custom selection bar; Shift+Right-Click preserves the native menu.
+  paper.addEventListener('contextmenu', (event) => {
+    if (event.shiftKey) return;
+    const hadBar = !selectionBar.hidden;
+    capture();
+    if (!selected) return;
+    const block = blockEl(selected.anchor.block);
+    const inTarget = hitRange(selected.range, event) || (hadBar && block && block.contains(event.target));
+    if (!inTarget) return;
+    event.preventDefault();
+    event.stopPropagation();
+    placeShortcut({ x: event.clientX, y: event.clientY });
+  }, true);
   paper.addEventListener('pointerdown', (event) => {
     if (!tool && !eraseCleanup && event.pointerType === 'mouse' && event.button === 0) {
       dragging = true;
@@ -691,6 +805,8 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
       drawingButton.focus({ preventScroll: true });
     } else if (picking) {
       cancelPicking();
+    } else if (batchMode) {
+      setBatchMode(false);
     } else if (!selectionBar.hidden) {
       selected = null;
       selectionBar.hidden = true;
@@ -743,36 +859,193 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
     const matches = meta.blocks.filter((b) => b.kind === note.anchor.kind && b.fingerprint === note.anchor.fingerprint);
     return matches.length === 1 && matches[0].section === note.anchor.section ? matches[0] : null;
   }
-  function deleteControls(note, card, onEdit) {
+  function visibleNotes() {
+    return allNotes.filter((note) => (filterMode === 'resolved' ? Boolean(note.resolved) : !note.resolved));
+  }
+  function syncBatchUi() {
+    if (!batchBar) return;
+    const notes = visibleNotes();
+    const validIds = new Set(notes.map((n) => n.id));
+    for (const id of [...selectedIds]) {
+      if (!validIds.has(id)) selectedIds.delete(id);
+    }
+    const count = selectedIds.size;
+    const allSelected = notes.length > 0 && count === notes.length;
+    batchBar.hidden = !batchMode;
+    if (selectToggle) {
+      selectToggle.setAttribute('aria-pressed', String(batchMode));
+      selectToggle.classList.toggle('is-active', batchMode);
+      selectToggle.hidden = allNotes.length === 0;
+    }
+    if (batchCountEl) batchCountEl.textContent = count ? `${count}/${notes.length}` : `0/${notes.length}`;
+    if (batchAllBtn) batchAllBtn.classList.toggle('all-selected', allSelected);
+    if (batchResolveBtn) {
+      batchResolveBtn.disabled = count === 0;
+      const isReopen = filterMode === 'resolved';
+      const label = isReopen ? '批量重新打开' : '批量完成';
+      batchResolveBtn.setAttribute('aria-label', label);
+      batchResolveBtn.title = label;
+      batchResolveBtn.replaceChildren(svgIcon(isReopen ? 'reopen' : 'check', 15));
+    }
+    if (batchDeleteBtn) batchDeleteBtn.disabled = count === 0;
+    if (count === 0 && batchConfirm && !batchConfirm.hidden) {
+      batchConfirm.hidden = true;
+      if (batchActions) batchActions.hidden = false;
+    }
+  }
+  function setBatchMode(on) {
+    batchMode = Boolean(on) && allNotes.length > 0;
+    if (!batchMode) {
+      selectedIds.clear();
+      if (batchConfirm) batchConfirm.hidden = true;
+      if (batchActions) batchActions.hidden = false;
+    } else {
+      closeInlineForms();
+    }
+    syncBatchUi();
+    renderNotes();
+  }
+  function closeInlineForms() {
+    list.querySelector('.review-edit-cancel')?.click();
+    list.querySelector('.review-reply-cancel')?.click();
+    list.querySelector('.review-res-cancel')?.click();
+  }
+  if (selectToggle) {
+    selectToggle.addEventListener('click', () => setBatchMode(!batchMode));
+  }
+  if (batchExitBtn) {
+    batchExitBtn.addEventListener('click', () => setBatchMode(false));
+  }
+  if (batchAllBtn) {
+    batchAllBtn.addEventListener('click', () => {
+      const notes = visibleNotes();
+      if (selectedIds.size === notes.length) selectedIds.clear();
+      else selectedIds = new Set(notes.map((n) => n.id));
+      syncBatchUi();
+      renderNotes();
+    });
+  }
+  if (batchResolveBtn) {
+    batchResolveBtn.addEventListener('click', async () => {
+      const ids = [...selectedIds];
+      if (!ids.length) return;
+      const markResolved = filterMode !== 'resolved';
+      batchResolveBtn.disabled = batchDeleteBtn.disabled = true;
+      try {
+        const response = await fetch(api, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ids, resolved: markResolved }),
+        });
+        if (!response.ok) throw new Error((await response.json()).error || '操作失败');
+        selectedIds.clear();
+        batchMode = false;
+        snapshot = '';
+        etag = '';
+        status.textContent = '';
+        flashStatus(markResolved ? `已完成 ${ids.length} 条批注。` : `已重新打开 ${ids.length} 条批注。`);
+        await refresh();
+      } catch (err) {
+        status.textContent = '批量操作失败：' + err.message;
+        syncBatchUi();
+      }
+    });
+  }
+  if (batchDeleteBtn && batchConfirm && batchActions) {
+    batchDeleteBtn.addEventListener('click', () => {
+      if (!selectedIds.size) return;
+      batchConfirmMsg.textContent = `删 ${selectedIds.size} 条？`;
+      batchActions.hidden = true;
+      batchConfirm.hidden = false;
+      batchConfirmNo.focus();
+    });
+    batchConfirmNo.addEventListener('click', () => {
+      batchConfirm.hidden = true;
+      batchActions.hidden = false;
+      batchDeleteBtn.focus();
+    });
+    batchConfirmYes.addEventListener('click', async () => {
+      const ids = [...selectedIds];
+      if (!ids.length) return;
+      batchConfirmYes.disabled = batchConfirmNo.disabled = true;
+      try {
+        const response = await fetch(api, {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ids }),
+        });
+        if (!response.ok) throw new Error((await response.json()).error || '批量删除失败');
+        selectedIds.clear();
+        batchMode = false;
+        batchConfirm.hidden = true;
+        batchActions.hidden = false;
+        snapshot = '';
+        etag = '';
+        flashStatus(`已删除 ${ids.length} 条批注。`);
+        await refresh();
+      } catch (err) {
+        status.textContent = '批量删除失败：' + err.message;
+      } finally {
+        batchConfirmYes.disabled = batchConfirmNo.disabled = false;
+        syncBatchUi();
+      }
+    });
+  }
+  if (filterBar) {
+    filterBar.addEventListener('click', (event) => {
+      const tab = event.target.closest('.review-tab');
+      if (!tab) return;
+      const next = tab.dataset.filter === 'resolved' ? 'resolved' : 'active';
+      if (next === filterMode) return;
+      closeInlineForms();
+      filterMode = next;
+      selectedIds.clear();
+      if (batchConfirm) batchConfirm.hidden = true;
+      if (batchActions) batchActions.hidden = false;
+      filterBar.querySelectorAll('.review-tab').forEach((btn) => {
+        const active = btn.dataset.filter === filterMode;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-selected', String(active));
+      });
+      renderNotes();
+    });
+  }
+
+  function cardControls(note, card, { onToggleResolve, onReply, onEdit }) {
     const controls = make('div', null, 'review-delete-controls');
-    const edit = make('button', '编辑', 'icon-btn review-edit');
-    edit.type = 'button';
-    edit.title = '编辑批注（也可双击批注内容）';
-    const remove = make('button', '删除', 'icon-btn review-delete');
-    remove.type = 'button';
-    remove.title = '删除批注 / Delete annotation';
+    const resolveBtn = iconButton(
+      note.resolved ? 'checkSolid' : 'check',
+      note.resolved ? '重新打开' : '标记完成',
+      'card-icon-btn review-resolve' + (note.resolved ? ' is-resolved' : ''),
+      note.resolved ? '重新打开批注' : '标记为已完成'
+    );
+    const replyBtn = iconButton('reply', '回复', 'card-icon-btn review-reply-btn', '回复 / 多轮讨论');
+    const editBtn = iconButton('edit', '编辑', 'card-icon-btn review-edit', '编辑批注（也可双击）');
+    const removeBtn = iconButton('trash', '删除', 'card-icon-btn review-delete', '删除批注');
+
     const confirm = make('div', null, 'review-delete-confirm');
     confirm.hidden = true;
-    const yes = make('button', '确认删除', 'icon-btn review-delete');
-    const cancel = make('button', '取消', 'icon-btn');
-    yes.type = cancel.type = 'button';
-    confirm.append(make('span', note.replies.length ? '删除批注及其回复？' : '删除这条批注？', 'review-meta'), yes, cancel);
-    controls.append(edit, remove, confirm);
+    const confirmLabel = make('span', note.replies.length ? '含回复，删？' : '确认删除？', 'review-meta');
+    const yes = iconButton('confirmCheck', '确认删除', 'card-icon-btn review-delete review-delete-confirm-yes', '确认删除');
+    const cancel = iconButton('close', '取消', 'card-icon-btn', '取消');
+    confirm.append(confirmLabel, yes, cancel);
+
+    controls.append(resolveBtn, replyBtn, editBtn, removeBtn, confirm);
     controls.addEventListener('click', (event) => event.stopPropagation());
     controls.addEventListener('dblclick', (event) => event.stopPropagation());
-    edit.addEventListener('click', () => { if (onEdit) onEdit(); });
-    remove.addEventListener('click', () => {
-      edit.hidden = true;
-      remove.hidden = true;
+
+    resolveBtn.addEventListener('click', () => { if (onToggleResolve) onToggleResolve(resolveBtn); });
+    replyBtn.addEventListener('click', () => { if (onReply) onReply(); });
+    editBtn.addEventListener('click', () => { if (onEdit) onEdit(); });
+    removeBtn.addEventListener('click', () => {
+      resolveBtn.hidden = replyBtn.hidden = editBtn.hidden = removeBtn.hidden = true;
       confirm.hidden = false;
-      // Focus the non-destructive action first.
       cancel.focus();
     });
     function dismiss() {
       confirm.hidden = true;
-      edit.hidden = false;
-      remove.hidden = false;
-      remove.focus();
+      resolveBtn.hidden = replyBtn.hidden = editBtn.hidden = removeBtn.hidden = false;
+      removeBtn.focus();
     }
     cancel.addEventListener('click', dismiss);
     confirm.addEventListener('keydown', (event) => {
@@ -787,7 +1060,7 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
         const restoreFocus = card.contains(document.activeElement);
         const next = card.nextElementSibling?.dataset.annotationId || card.previousElementSibling?.dataset.annotationId;
         await refresh();
-        status.textContent = response.ok ? '已删除批注。' : '批注已不存在。';
+        flashStatus(response.ok ? '已删除批注。' : '批注已不存在。');
         if (restoreFocus && document.activeElement === document.body) {
           const nextCard = [...list.children].find((item) => item.dataset.annotationId === next);
           (nextCard?.querySelector('.review-delete') || railToggle).focus({ preventScroll: true });
@@ -800,27 +1073,61 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
     });
     return controls;
   }
+
   const inkLabel = (ink) => '笔迹 · ' + (ink.tool === 'pen' ? '钢笔' : '铅笔');
   function noteCard(note, block) {
     const card = make('article', null, 'review-card');
     card.dataset.annotationId = note.id;
+    if (note.resolved) card.classList.add('is-resolved');
+    const isSelected = batchMode && selectedIds.has(note.id);
+    if (batchMode) {
+      card.classList.add('is-batch');
+      card.classList.toggle('is-selected', isSelected);
+    }
+
+    const contentWrap = make('div', null, 'review-card-main');
+    if (batchMode) {
+      const checkWrap = make('span', null, 'review-batch-check');
+      checkWrap.setAttribute('aria-hidden', 'true');
+      checkWrap.append(svgIcon(isSelected ? 'boxChecked' : 'box', 15));
+      card.append(checkWrap);
+      card.setAttribute('role', 'checkbox');
+      card.setAttribute('aria-checked', String(isSelected));
+      card.tabIndex = 0;
+      const toggleSelect = () => {
+        if (selectedIds.has(note.id)) selectedIds.delete(note.id);
+        else selectedIds.add(note.id);
+        syncBatchUi();
+        renderNotes();
+      };
+      card.addEventListener('click', (event) => {
+        event.preventDefault();
+        toggleSelect();
+      });
+      card.addEventListener('keydown', (event) => {
+        if (event.key === ' ' || event.key === 'Enter') {
+          event.preventDefault();
+          toggleSelect();
+        }
+      });
+    }
+
     const target = block && blockEl(block.id);
     const at = note.caret ? caretRange(target, note.caret) : rangeFor(target, note);
     const canJump = target && (!note.caret || at);
     let bodyEl;
     let controlsEl;
-    if (canJump) {
+    if (canJump && !batchMode) {
       card.classList.add('review-card-jump');
       const label = note.body || '未添加说明';
       const jump = make('button', label, 'review-note-body review-jump');
       jump.type = 'button';
-      jump.title = '单击定位正文 · 双击编辑批注';
+      jump.title = '单击定位正文 · 双击编辑';
       jump.setAttribute('aria-label', '定位批注：' + label);
       bodyEl = jump;
-      card.append(jump);
+      contentWrap.append(jump);
       card.addEventListener('click', (event) => {
-        if (card.classList.contains('is-editing')) return;
-        // Keep text copy available when the user drags across an excerpt or reply.
+        if (card.classList.contains('is-editing') || event.target.closest('.review-reply-form, .review-resolution-form, .review-resolution')) return;
         const selection = window.getSelection();
         if (event.detail && !selection.isCollapsed && card.contains(selection.anchorNode)) return;
         clearFocus();
@@ -846,15 +1153,37 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
       });
     } else {
       bodyEl = make('p', note.body || '未添加说明', 'review-note-body');
-      bodyEl.title = '双击编辑批注';
-      card.append(bodyEl, make('span', '原文已改动，位置待确认', 'review-meta'));
+      if (!batchMode) bodyEl.title = '双击编辑';
+      contentWrap.append(bodyEl);
+      if (!canJump) contentWrap.append(make('span', '原文已改动，位置待确认', 'review-meta'));
     }
+
+    async function toggleResolve(btn) {
+      if (submitting || btn.disabled) return;
+      btn.disabled = true;
+      const nextResolved = !note.resolved;
+      try {
+        const response = await fetch(api, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: note.id, resolved: nextResolved }),
+        });
+        if (!response.ok) throw new Error((await response.json()).error || '更新失败');
+        snapshot = '';
+        etag = '';
+        flashStatus(nextResolved ? '已标记完成。' : '已重新打开批注。');
+        await refresh();
+      } catch (err) {
+        status.textContent = '状态更新失败：' + err.message;
+        btn.disabled = false;
+      }
+    }
+
     function startEdit() {
-      if (submitting || card.classList.contains('is-editing')) return;
-      // Close any other open inline edit before opening this one.
-      list.querySelector('.review-edit-cancel')?.click();
+      if (submitting || batchMode || card.classList.contains('is-editing')) return;
+      closeInlineForms();
       editingNoteId = note.id;
-      document.body.classList.add('review-editing');
+      syncEditingClass();
       card.classList.add('is-editing');
       bodyEl.hidden = true;
       if (controlsEl) controlsEl.hidden = true;
@@ -868,10 +1197,10 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
       textarea.setAttribute('aria-label', '编辑批注内容');
 
       const actions = make('div', null, 'review-actions review-edit-actions');
-      const hint = make('span', '⌘/Ctrl+Enter 保存', 'review-edit-hint');
-      const cancelBtn = make('button', '取消', 'icon-btn review-edit-cancel');
-      cancelBtn.type = 'button';
-      const saveBtn = make('button', '保存', 'icon-btn review-edit-save');
+      const hint = make('span', '⌘↵', 'review-edit-hint');
+      hint.title = '⌘/Ctrl + Enter 保存';
+      const cancelBtn = iconButton('close', '取消', 'card-icon-btn review-edit-cancel', '取消 (Esc)');
+      const saveBtn = iconButton('confirmCheck', '保存', 'card-icon-btn review-edit-save', '保存 (⌘/Ctrl+Enter)');
       saveBtn.type = 'submit';
       actions.append(hint, cancelBtn, saveBtn);
       editForm.append(textarea, actions);
@@ -885,7 +1214,7 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
         card.classList.remove('is-editing');
         if (editingNoteId === note.id) {
           editingNoteId = null;
-          document.body.classList.remove('review-editing');
+          syncEditingClass();
         }
         if (restoreFocus) bodyEl.focus?.({ preventScroll: true });
       }
@@ -915,7 +1244,6 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
           return;
         }
         saveBtn.disabled = cancelBtn.disabled = true;
-        saveBtn.textContent = '保存中…';
         try {
           const response = await fetch(api, {
             method: 'PATCH',
@@ -927,41 +1255,297 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
           exitEdit(false);
           snapshot = '';
           etag = '';
-          status.textContent = '已更新批注。';
+          flashStatus('已更新批注。');
           await refresh();
         } catch (err) {
           status.textContent = '更新失败：' + err.message;
           saveBtn.disabled = cancelBtn.disabled = false;
-          saveBtn.textContent = '保存';
           textarea.focus();
         }
       });
 
-      card.prepend(editForm);
+      contentWrap.prepend(editForm);
       textarea.focus();
       textarea.setSelectionRange(textarea.value.length, textarea.value.length);
     }
 
-    card.addEventListener('dblclick', (event) => {
-      if (event.target.closest('.review-reply, .review-delete-controls, .review-edit-form')) return;
-      event.preventDefault();
-      event.stopPropagation();
-      startEdit();
-    });
-    if (note.ink) card.append(make('span', inkLabel(note.ink), 'review-meta'));
-    if (note.quote) card.append(make('blockquote', note.quote));
-    if (note.caret) card.append(caretContext(note.caret));
-    for (const reply of note.replies) {
-      const thread = make('div', null, 'review-reply');
-      thread.append(make('span', 'Agent 回复', 'review-meta'), make('p', reply.body));
-      card.append(thread);
+    function startReply() {
+      if (submitting || batchMode) return;
+      if (replyingNoteId === note.id) {
+        contentWrap.querySelector('.review-reply-input')?.focus();
+        return;
+      }
+      closeInlineForms();
+      replyingNoteId = note.id;
+      syncEditingClass();
+      card.classList.add('is-editing');
+      if (controlsEl) controlsEl.hidden = true;
+
+      const replyForm = make('form', null, 'review-reply-form');
+      const textarea = make('textarea', null, 'review-reply-input');
+      textarea.maxLength = 4000;
+      textarea.placeholder = '输入回复或完成说明…';
+      textarea.setAttribute('aria-label', '回复批注');
+
+      const actions = make('div', null, 'review-actions review-edit-actions');
+      const hint = make('span', '⌘↵', 'review-edit-hint');
+      hint.title = '⌘/Ctrl + Enter 发送';
+      const cancelBtn = iconButton('close', '取消', 'card-icon-btn review-reply-cancel', '取消 (Esc)');
+      const resolveSendBtn = iconButton('check', '回复并完成', 'card-icon-btn review-reply-resolve', '写入完成内容并标记完成');
+      const sendBtn = iconButton('send', '发送回复', 'card-icon-btn review-edit-save', '发送回复 (⌘/Ctrl+Enter)');
+      sendBtn.type = 'submit';
+      actions.append(hint, cancelBtn, resolveSendBtn, sendBtn);
+      replyForm.append(textarea, actions);
+      replyForm.addEventListener('click', (event) => event.stopPropagation());
+      replyForm.addEventListener('dblclick', (event) => event.stopPropagation());
+
+      function exitReply(restoreFocus) {
+        replyForm.remove();
+        if (controlsEl) controlsEl.hidden = false;
+        card.classList.remove('is-editing');
+        if (replyingNoteId === note.id) {
+          replyingNoteId = null;
+          syncEditingClass();
+        }
+        if (restoreFocus) controlsEl?.querySelector('.review-reply-btn')?.focus?.({ preventScroll: true });
+      }
+
+      async function submitReply(andResolve) {
+        if (sendBtn.disabled) return;
+        const textVal = textarea.value.trim();
+        if (!textVal && !andResolve) {
+          textarea.focus();
+          return;
+        }
+        sendBtn.disabled = resolveSendBtn.disabled = cancelBtn.disabled = true;
+        try {
+          const response = andResolve
+            ? await fetch(api, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: note.id, resolved: true, ...(textVal && { resolution: textVal }) }),
+              })
+            : await fetch(api, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: 'reply', id: note.id, body: textVal }),
+              });
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.error || '提交失败');
+          exitReply(false);
+          snapshot = '';
+          etag = '';
+          flashStatus(andResolve ? '已标记完成。' : '已发送回复。');
+          await refresh();
+        } catch (err) {
+          flashStatus('提交失败：' + err.message, true);
+          sendBtn.disabled = resolveSendBtn.disabled = cancelBtn.disabled = false;
+          textarea.focus();
+        }
+      }
+
+      cancelBtn.addEventListener('click', () => { if (!sendBtn.disabled) exitReply(true); });
+      resolveSendBtn.addEventListener('click', () => submitReply(true));
+      replyForm.addEventListener('submit', (event) => {
+        event.preventDefault();
+        submitReply(false);
+      });
+      textarea.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && !event.isComposing && !sendBtn.disabled) {
+          event.preventDefault();
+          event.stopPropagation();
+          exitReply(true);
+        } else if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !sendBtn.disabled) {
+          event.preventDefault();
+          submitReply(false);
+        }
+      });
+
+      contentWrap.append(replyForm);
+      textarea.focus();
     }
-    controlsEl = deleteControls(note, card, startEdit);
-    card.append(controlsEl);
+
+    function startEditResolution(bannerEl) {
+      if (submitting || batchMode) return;
+      closeInlineForms();
+      resolvingNoteId = note.id;
+      syncEditingClass();
+      bannerEl.hidden = true;
+
+      const resForm = make('form', null, 'review-resolution-form');
+      const textarea = make('textarea', null, 'review-reply-input');
+      textarea.value = note.resolution || '';
+      textarea.maxLength = 4000;
+      textarea.placeholder = '记录完成内容 / 处理结果…';
+      textarea.setAttribute('aria-label', '编辑完成内容');
+
+      const actions = make('div', null, 'review-actions review-edit-actions');
+      const hint = make('span', '⌘↵', 'review-edit-hint');
+      const cancelBtn = iconButton('close', '取消', 'card-icon-btn review-res-cancel', '取消 (Esc)');
+      const saveBtn = iconButton('confirmCheck', '保存完成内容', 'card-icon-btn review-edit-save', '保存 (⌘/Ctrl+Enter)');
+      saveBtn.type = 'submit';
+      actions.append(hint, cancelBtn, saveBtn);
+      resForm.append(textarea, actions);
+      resForm.addEventListener('click', (event) => event.stopPropagation());
+      resForm.addEventListener('dblclick', (event) => event.stopPropagation());
+
+      function exitRes() {
+        resForm.remove();
+        bannerEl.hidden = false;
+        if (resolvingNoteId === note.id) {
+          resolvingNoteId = null;
+          syncEditingClass();
+        }
+      }
+      cancelBtn.addEventListener('click', () => { if (!saveBtn.disabled) exitRes(); });
+      textarea.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && !event.isComposing && !saveBtn.disabled) {
+          event.preventDefault();
+          event.stopPropagation();
+          exitRes();
+        } else if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !saveBtn.disabled) {
+          event.preventDefault();
+          resForm.requestSubmit();
+        }
+      });
+      resForm.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        if (saveBtn.disabled) return;
+        saveBtn.disabled = cancelBtn.disabled = true;
+        try {
+          const response = await fetch(api, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: note.id, resolved: true, resolution: textarea.value }),
+          });
+          if (!response.ok) throw new Error((await response.json()).error || '保存失败');
+          exitRes();
+          snapshot = '';
+          etag = '';
+          flashStatus('已更新完成内容。');
+          await refresh();
+        } catch (err) {
+          status.textContent = '更新失败：' + err.message;
+          saveBtn.disabled = cancelBtn.disabled = false;
+        }
+      });
+
+      bannerEl.after(resForm);
+      textarea.focus();
+      textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    }
+
+    if (!batchMode) {
+      card.addEventListener('dblclick', (event) => {
+        if (event.target.closest('.review-reply, .review-delete-controls, .review-edit-form, .review-reply-form, .review-resolution, .review-resolution-form')) return;
+        event.preventDefault();
+        event.stopPropagation();
+        startEdit();
+      });
+    }
+    if (note.ink) contentWrap.append(make('span', inkLabel(note.ink), 'review-meta'));
+    if (note.quote) contentWrap.append(make('blockquote', note.quote));
+    if (note.caret) contentWrap.append(caretContext(note.caret));
+
+    for (const reply of note.replies) {
+      const isUser = reply.author === 'user';
+      const thread = make('div', null, 'review-reply ' + (isUser ? 'review-reply-user' : 'review-reply-agent'));
+      const metaRow = make('span', null, 'review-meta review-reply-badge');
+      metaRow.append(svgIcon(isUser ? 'user' : 'agent', 11), make('span', isUser ? '你' : 'Agent'));
+      thread.append(metaRow, make('p', reply.body));
+      contentWrap.append(thread);
+    }
+
+    if (note.resolved) {
+      const lastReply = note.replies.at(-1);
+      const dupLastReply = Boolean(note.resolution && lastReply && lastReply.body.trim() === note.resolution.trim());
+      const banner = make('div', null, 'review-resolution');
+      banner.title = batchMode ? '' : '点击编辑完成内容';
+      const iconWrap = make('span', null, 'review-resolution-icon');
+      iconWrap.append(svgIcon('checkSolid', 13));
+      const textWrap = make('span', dupLastReply ? '已完成' : (note.resolution || '已完成'), 'review-resolution-text');
+      banner.append(iconWrap, textWrap);
+      if (!batchMode) {
+        const editHint = make('span', null, 'review-resolution-edit');
+        editHint.append(svgIcon('edit', 11));
+        banner.append(editHint);
+        banner.addEventListener('click', (event) => {
+          event.stopPropagation();
+          startEditResolution(banner);
+        });
+      }
+      contentWrap.append(banner);
+    }
+
+    if (!batchMode) {
+      controlsEl = cardControls(note, card, {
+        onToggleResolve: toggleResolve,
+        onReply: startReply,
+        onEdit: startEdit,
+      });
+      contentWrap.append(controlsEl);
+    }
+    card.append(contentWrap);
     return card;
   }
+
+  function renderNotes() {
+    const activeNotes = allNotes.filter((n) => !n.resolved);
+    const resolvedNotes = allNotes.filter((n) => Boolean(n.resolved));
+    if (toolbar) toolbar.hidden = allNotes.length === 0;
+    if (activeCountEl) activeCountEl.textContent = String(activeNotes.length);
+    if (resolvedCountEl) resolvedCountEl.textContent = String(resolvedNotes.length);
+    if (filterBar) {
+      filterBar.querySelectorAll('.review-tab').forEach((btn) => {
+        const active = btn.dataset.filter === filterMode;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-selected', String(active));
+      });
+    }
+    if (allNotes.length === 0) batchMode = false;
+    syncBatchUi();
+
+    const shown = visibleNotes();
+    inkNotes = [];
+    const ranges = [];
+    paper.querySelectorAll('.review-point').forEach((node) => node.classList.remove('review-point'));
+    const cards = shown.map((note) => {
+      const block = currentBlock(note);
+      const node = block && blockEl(block.id);
+      if (note.ink) inkNotes.push({ note, block });
+      if (note.kind === 'point' && !note.caret && node) node.classList.add('review-point');
+      const range = rangeFor(node, note);
+      if (range) ranges.push(range);
+      return noteCard(note, block);
+    });
+
+    if (cards.length) {
+      list.replaceChildren(...cards);
+    } else if (allNotes.length === 0) {
+      list.replaceChildren(make('p', '本篇还没有批注。', 'rail-hint review-empty'));
+    } else if (filterMode === 'active') {
+      const doneWrap = make('div', null, 'review-all-done');
+      doneWrap.append(svgIcon('checkSolid', 18), make('p', '全部已完成', 'rail-hint'));
+      const viewBtn = make('button', `查看已完成 (${resolvedNotes.length})`, 'icon-btn review-view-done');
+      viewBtn.type = 'button';
+      viewBtn.addEventListener('click', () => {
+        filterMode = 'resolved';
+        renderNotes();
+      });
+      doneWrap.append(viewBtn);
+      list.replaceChildren(doneWrap);
+    } else {
+      list.replaceChildren(make('p', '暂无已完成批注。', 'rail-hint'));
+    }
+
+    highlight('preview-notes', ranges);
+    renderInk();
+    $('review-count').textContent = activeNotes.length ? ` ${activeNotes.length}` : '';
+    rail.dispatchEvent(new CustomEvent('review:notes-loaded', { detail: { count: activeNotes.length, total: allNotes.length } }));
+  }
+
   async function refresh() {
-    if (!enabled || editingNoteId) return;
+    if (!enabled || isInteracting()) return;
     const version = ++refreshVersion;
     try {
       const response = await fetch(api, { headers: etag ? { 'If-None-Match': etag } : {} });
@@ -973,24 +1557,9 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
       if (raw === snapshot) return;
       const notes = JSON.parse(raw).filter((note) => note.doc === meta.doc);
       snapshot = raw;
+      allNotes = notes;
       if (focusedNote && !notes.some((note) => note.id === focusedNote)) clearFocus();
-      inkNotes = [];
-      const ranges = [];
-      paper.querySelectorAll('.review-point').forEach((node) => node.classList.remove('review-point'));
-      const cards = notes.map((note) => {
-        const block = currentBlock(note);
-        const node = block && blockEl(block.id);
-        if (note.ink) inkNotes.push({ note, block });
-        if (note.kind === 'point' && !note.caret && node) node.classList.add('review-point');
-        const range = rangeFor(node, note);
-        if (range) ranges.push(range);
-        return noteCard(note, block);
-      });
-      list.replaceChildren(...(cards.length ? cards : [make('p', '本篇还没有批注。', 'rail-hint review-empty')]));
-      highlight('preview-notes', ranges);
-      renderInk();
-      $('review-count').textContent = notes.length ? ` ${notes.length}` : '';
-      rail.dispatchEvent(new CustomEvent('review:notes-loaded', { detail: { count: notes.length } }));
+      renderNotes();
     } catch {
       if (version === refreshVersion && !snapshot) list.replaceChildren(make('p', '批注暂时无法读取，稍后会重试。', 'rail-hint'));
     }
@@ -1033,6 +1602,15 @@ import { beginInkEraser, inkEraserCursor, installDrawingMenu, isPenEraser, makeP
     highlight('preview-active-note', []);
     draft = null;
     editingNoteId = null;
+    replyingNoteId = null;
+    resolvingNoteId = null;
+    batchMode = false;
+    selectedIds.clear();
+    allNotes = [];
+    filterMode = 'active';
+    if (toolbar) toolbar.hidden = true;
+    if (batchBar) batchBar.hidden = true;
+    if (selectToggle) selectToggle.hidden = true;
     input.value = '';
     form.hidden = true;
     $('review-draft-notice').hidden = true;

@@ -189,6 +189,13 @@ export async function readReviewIndex(dir = process.cwd()) {
   return { revDir, entries };
 }
 
+export function noteStatusOf(note) {
+  if (note?.resolved) return "resolved";
+  if (!note?.replies?.length) return "open";
+  const last = note.replies[note.replies.length - 1];
+  return last?.author === "user" ? "open" : "replied";
+}
+
 // Never guess when an edited file has several identical candidate blocks.
 export function locateBlock(page, revision, anchor) {
   if (revision === page.revision) {
@@ -242,7 +249,8 @@ export function createAnnotationStore(dir, { baseDir = null, serveRoot = null, g
         root: rootRel,
         stateDir: "history.git",
         historyRef: `refs/heads/md/${slugKey}`,
-        openCount: notes.filter((note) => !note.replies.length).length,
+        openCount: notes.filter((note) => noteStatusOf(note) === "open").length,
+        resolvedCount: notes.filter((note) => Boolean(note.resolved)).length,
         totalCount: notes.length,
       });
       // A separate CLI/server writer may have advanced the branch while this
@@ -331,6 +339,27 @@ export function createAnnotationStore(dir, { baseDir = null, serveRoot = null, g
       });
       await syncDocIndex(doc);
     }); },
+    removeMany(doc, ids) { return mutate(async () => {
+      if (!Array.isArray(ids) || !ids.length || ids.length > 500 || !ids.every(validId)) {
+        throw failure("无效的批量批注 ID。", 400);
+      }
+      const wanted = new Set(ids);
+      const key = canonicalDoc(doc);
+      const removed = await history(key).update(`Batch delete ${wanted.size} Markdown annotations`, (state) => {
+        const deletedIds = [];
+        state.notes = state.notes.filter((note) => {
+          if (note.doc === key && wanted.has(note.id)) {
+            deletedIds.push(note.id);
+            state.deleted.push(note.id);
+            return false;
+          }
+          return true;
+        });
+        return deletedIds;
+      });
+      await syncDocIndex(doc);
+      return { ids: removed };
+    }); },
     update(doc, id, body) { return mutate(async () => {
       if (!validId(id) || typeof body !== "string" || body.length > 4000) {
         throw failure("批注 ID 或内容无效（文字最多 4000 字符）。", 400);
@@ -348,14 +377,83 @@ export function createAnnotationStore(dir, { baseDir = null, serveRoot = null, g
       await syncDocIndex(doc);
       return updated;
     }); },
-    reply(doc, annotationId, body) { return mutate(async () => {
-      if (!validId(annotationId) || !text(body, 4000)) throw new Error("Invalid annotation ID or reply (max 4000 characters)");
+    setResolved(doc, idOrIds, { resolved = true, resolution, by = "user" } = {}) { return mutate(async () => {
+      const batch = Array.isArray(idOrIds);
+      const rawIds = batch ? idOrIds : [idOrIds];
+      if (!rawIds.length || rawIds.length > 500 || !rawIds.every(validId)) {
+        throw failure("无效的批注 ID。", 400);
+      }
+      if (resolution !== undefined && (typeof resolution !== "string" || resolution.length > 4000)) {
+        throw failure("完成内容最多 4000 字符。", 400);
+      }
+      const actor = by === "agent" ? "agent" : "user";
       const key = canonicalDoc(doc);
-      const reply = { id: newId(), body: body.trim(), createdAt: new Date().toISOString() };
-      const saved = await history(key).update(`Reply to Markdown annotation ${annotationId}`, (state) => {
-        state.notes[noteIndex(state, key, annotationId)].replies.push(reply);
-        return reply;
-      });
+      const now = new Date().toISOString();
+      const targetIds = [...new Set(rawIds)];
+      const updatedList = await history(key).update(
+        `${resolved ? "Resolve" : "Reopen"} ${targetIds.length} Markdown annotation${targetIds.length > 1 ? "s" : ""}`,
+        (state) => {
+          const results = [];
+          for (const id of targetIds) {
+            const idx = state.notes.findIndex((note) => note.id === id && note.doc === key);
+            if (idx < 0) {
+              if (!batch) throw failure("找不到这条批注。", 404);
+              continue;
+            }
+            const note = state.notes[idx];
+            if (resolved) {
+              note.resolved = true;
+              note.resolvedAt = now;
+              note.resolvedBy = actor;
+              if (resolution !== undefined) {
+                const trimmed = resolution.trim();
+                if (trimmed) note.resolution = trimmed;
+                else delete note.resolution;
+              }
+            } else {
+              delete note.resolved;
+              delete note.resolvedAt;
+              delete note.resolvedBy;
+              delete note.resolution;
+            }
+            note.updatedAt = now;
+            results.push({ ...note, doc });
+          }
+          return results;
+        },
+      );
+      await syncDocIndex(doc);
+      return batch ? updatedList : updatedList[0];
+    }); },
+    reply(doc, annotationId, body, { author = "agent", resolve: shouldResolve = false, resolution } = {}) { return mutate(async () => {
+      if (!validId(annotationId) || !text(body, 4000)) throw failure("批注 ID 或回复内容无效（最多 4000 字符）。", 400);
+      if (resolution !== undefined && (typeof resolution !== "string" || resolution.length > 4000)) {
+        throw failure("完成内容最多 4000 字符。", 400);
+      }
+      const key = canonicalDoc(doc);
+      const actor = author === "user" ? "user" : "agent";
+      const now = new Date().toISOString();
+      const reply = { id: newId(), author: actor, body: body.trim(), createdAt: now };
+      const saved = await history(key).update(
+        `${shouldResolve ? "Reply and resolve" : "Reply to"} Markdown annotation ${annotationId}`,
+        (state) => {
+          const note = state.notes[noteIndex(state, key, annotationId)];
+          note.replies.push(reply);
+          if (shouldResolve) {
+            note.resolved = true;
+            note.resolvedAt = now;
+            note.resolvedBy = actor;
+            const summary = (resolution !== undefined ? resolution : body).trim();
+            if (summary) note.resolution = summary;
+          } else if (actor === "user" && note.resolved) {
+            // A user follow-up on a resolved thread automatically reopens it for the next round.
+            delete note.resolved;
+            delete note.resolvedAt;
+            delete note.resolvedBy;
+          }
+          return { ...reply, ...(note.resolved && { resolved: true, resolution: note.resolution }) };
+        },
+      );
       await syncDocIndex(doc);
       return saved;
     }); },
@@ -368,8 +466,10 @@ export async function collectAnnotations(pages, store, sinceOrOpts) {
   const result = [];
   for (const page of pages.filter((p) => p.doc)) {
     for (const note of await store.list(page.doc)) {
-      if (since && note.createdAt <= since && !note.replies.some((reply) => reply.createdAt > since)) continue;
-      const noteStatus = note.replies.length ? "replied" : "open";
+      if (since && note.createdAt <= since && !(note.updatedAt && note.updatedAt > since) &&
+          !(note.resolvedAt && note.resolvedAt > since) &&
+          !note.replies.some((reply) => reply.createdAt > since)) continue;
+      const noteStatus = noteStatusOf(note);
       if (status && noteStatus !== status) continue;
       const block = locateBlock(page, note.revision, note.anchor);
       const location = block ? { heading: block.heading, from: block.start, to: block.end,
@@ -380,6 +480,8 @@ export async function collectAnnotations(pages, store, sinceOrOpts) {
           file: page.doc,
           kind: note.kind,
           status: noteStatus,
+          resolved: Boolean(note.resolved),
+          ...(note.resolution && { resolution: note.resolution }),
           replyCount: note.replies.length,
           createdAt: note.createdAt,
           preview: note.body.length > 120 ? note.body.slice(0, 119) + "…" : note.body,
@@ -391,6 +493,8 @@ export async function collectAnnotations(pages, store, sinceOrOpts) {
         continue;
       }
       result.push({ id: note.id, file: page.doc, kind: note.kind, status: noteStatus, createdAt: note.createdAt, body: note.body,
+        ...(note.resolved && { resolved: true, resolvedAt: note.resolvedAt, resolvedBy: note.resolvedBy }),
+        ...(note.resolution && { resolution: note.resolution }),
         ...(note.quote && { quote: note.quote }),
         ...(note.caret && { caret: { ...note.caret, offsetBasis: "rendered-block-utf16" } }),
         ...(note.ink && { ink: inkBundle(note.ink) }),

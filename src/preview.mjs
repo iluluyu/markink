@@ -1,5 +1,5 @@
 import http from "node:http";
-import { watch } from "node:fs";
+import { watch, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { readFile, writeFile, mkdir, stat, readdir, realpath } from "node:fs/promises";
 import { resolve, dirname, extname, basename, relative, sep } from "node:path";
@@ -662,12 +662,40 @@ export async function startPreviewServer(inputs, opts = {}) {
           const target = (await snapshot()).documents.get(doc);
           if (!target) return sendJson(res, 404, { error: "文档不在预览范围内。" });
           if (req.method === "PATCH") {
+            if (Array.isArray(input.ids)) {
+              const updated = await store.setResolved(doc, input.ids, {
+                resolved: input.resolved !== false,
+                resolution: input.resolution,
+                by: "user",
+              });
+              return sendJson(res, 200, { notes: updated });
+            }
+            if (typeof input.resolved === "boolean" || (input.resolution !== undefined && input.body === undefined)) {
+              const updated = await store.setResolved(doc, input.id, {
+                resolved: input.resolved !== false,
+                resolution: input.resolution,
+                by: "user",
+              });
+              return sendJson(res, 200, updated);
+            }
             const updated = await store.update(doc, input.id, input.body);
             return sendJson(res, 200, updated);
           }
           if (req.method === "DELETE") {
+            if (Array.isArray(input.ids)) {
+              const result = await store.removeMany(doc, input.ids);
+              return sendJson(res, 200, result);
+            }
             await store.remove(doc, input.id, { eraserReplies: input.eraserReplies, eraserConfirmed: input.eraserConfirmed });
             return sendJson(res, 200, { id: input.id });
+          }
+          if (input.action === "reply") {
+            const savedReply = await store.reply(doc, input.id, input.body, {
+              author: "user",
+              resolve: Boolean(input.resolve),
+              resolution: input.resolution,
+            });
+            return sendJson(res, 201, savedReply);
           }
           if (target.page.revision === input.revision) {
             const source = await readFile(await policy.file(target.file), "utf8").catch((err) => {
@@ -828,10 +856,10 @@ function parseArgs(rawArgv) {
   if (argv[0] === "dev" || argv[0] === "build" || argv[0] === "review") {
     subcommand = argv.shift();
     if (subcommand === "review" && argv[0] && !argv[0].startsWith("-")) {
-      if (["list", "annotations", "reply"].includes(argv[0])) {
+      if (["list", "annotations", "reply", "resolve", "reopen"].includes(argv[0])) {
         reviewAction = argv.shift();
       } else {
-        throw new Error(`Unknown review action: ${argv[0]}. Expected list, annotations, or reply.`);
+        throw new Error(`Unknown review action: ${argv[0]}. Expected list, annotations, reply, resolve, or reopen.`);
       }
     }
   }
@@ -886,8 +914,8 @@ function parseArgs(rawArgv) {
     else if (a === "--annotations") args.annotations = true;
     else if (a === "--brief") args.brief = true;
     else if (a === "--status") {
-      const value = take("--status <open|replied>");
-      if (!["open", "replied"].includes(value)) throw new Error("--status must be open or replied.");
+      const value = take("--status <open|replied|resolved>");
+      if (!["open", "replied", "resolved"].includes(value)) throw new Error("--status must be open, replied, or resolved.");
       args.status = value;
     } else if (a === "--since") {
       const date = new Date(take("--since <ISO date>"));
@@ -899,6 +927,21 @@ function parseArgs(rawArgv) {
       const message = take(usage);
       if (message.length > 4000) throw new Error("--reply text must be at most 4000 characters.");
       args.reply = [id, message];
+    } else if (a === "--resolve") {
+      if (reviewAction === "reply" || args.reply) {
+        args.resolveWithReply = true;
+      } else {
+        const id = take("--resolve <annotation-id> [resolution-text]");
+        const next = argv[i + 1];
+        let summary = "";
+        if (next && !next.startsWith("-") && !existsSync(resolve(next))) {
+          summary = argv[++i];
+          if (summary.length > 4000) throw new Error("--resolve text must be at most 4000 characters.");
+        }
+        args.resolveNote = [id, summary];
+      }
+    } else if (a === "--reopen") {
+      args.reopenNote = take("--reopen <annotation-id>");
     } else if (a === "--serve") args.serve = true;
     else if (a === "--detach" || a === "-d") args.detach = true;
     else if (a.startsWith("-")) throw new Error(`Unknown option: ${a}.`);
@@ -906,18 +949,42 @@ function parseArgs(rawArgv) {
   }
 
   if (args.help || args.version) return args;
-  if (subcommand === "review" && !reviewAction) throw new Error("Expected review list, annotations, or reply.");
-  if ([args.list, args.annotations, Boolean(args.reply) || reviewAction === "reply"].filter(Boolean).length > 1) {
+  if (subcommand === "review" && !reviewAction) throw new Error("Expected review list, annotations, reply, resolve, or reopen.");
+  if ([args.list, args.annotations, Boolean(args.reply) || reviewAction === "reply",
+       Boolean(args.resolveNote) || reviewAction === "resolve",
+       Boolean(args.reopenNote) || reviewAction === "reopen"].filter(Boolean).length > 1) {
     throw new Error("Choose a single review command.");
   }
   if (reviewAction === "reply" && !args.reply) {
     if (args.files.length < 3) {
-      throw new Error("Expected: markink review reply <inputs...> <annotation-id> <text>.");
+      throw new Error("Expected: markink review reply <inputs...> <annotation-id> <text> [--resolve].");
     }
     const message = args.files.pop();
     const id = args.files.pop();
     if (message.length > 4000) throw new Error("Reply text must be at most 4000 characters.");
     args.reply = [id, message];
+  }
+  if (reviewAction === "resolve" && !args.resolveNote) {
+    if (args.files.length < 2) {
+      throw new Error("Expected: markink review resolve <inputs...> <annotation-id> [resolution-text].");
+    }
+    const idRe = /^(?:[\da-f]{8,16}|[\da-f-]{36})$/;
+    let summary = "";
+    let id;
+    if (args.files.length >= 3 && idRe.test(args.files[args.files.length - 2]) && !idRe.test(args.files[args.files.length - 1])) {
+      summary = args.files.pop();
+      id = args.files.pop();
+    } else {
+      id = args.files.pop();
+    }
+    if (summary.length > 4000) throw new Error("Resolution text must be at most 4000 characters.");
+    args.resolveNote = [id, summary];
+  }
+  if (reviewAction === "reopen" && !args.reopenNote) {
+    if (args.files.length < 2) {
+      throw new Error("Expected: markink review reopen <inputs...> <annotation-id>.");
+    }
+    args.reopenNote = args.files.pop();
   }
 
   if (subcommand === "build" && !args.out && args.files.length) {
@@ -960,8 +1027,10 @@ Usage:
   markink [dev] <file.md | file.html | image | dir>... [options]
   markink build <inputs...> [-o <output.html>] [--root <dir>] [--theme auto|light|dark]
   markink review list [dir]
-  markink review annotations <inputs...> [--brief] [--status open|replied] [--since <ISO>]
-  markink review reply <inputs...> <annotation-id> <text>
+  markink review annotations <inputs...> [--brief] [--status open|replied|resolved] [--since <ISO>]
+  markink review reply <inputs...> <annotation-id> <text> [--resolve]
+  markink review resolve <inputs...> <annotation-id> [resolution-text]
+  markink review reopen <inputs...> <annotation-id>
 
 Options:
   -p, --port <n>            Server port (default: 4321, auto-picks free port if occupied)
@@ -1007,22 +1076,43 @@ export async function runCli(argv = process.argv.slice(2)) {
     return;
   }
 
-  if (args.annotations || args.reply) {
+  if (args.annotations || args.reply || args.resolveNote || args.reopenNote) {
     const { pages, serveRoot } = await renderPages(args.files, { root: args.root, annotationsDir: args.annotationsDir });
     const canonicalRoot = await realpath(serveRoot);
     const storeConfig = annotationConfig(canonicalRoot, args.annotationsDir);
     const dir = storeConfig.dir;
     const store = createAnnotationStore(dir, { ...storeConfig, serveRoot: canonicalRoot });
-    const annotations = await collectAnnotations(pages, store, args.reply ? undefined : {
+    const isRead = Boolean(args.annotations);
+    const annotations = await collectAnnotations(pages, store, isRead ? {
       since: args.since,
       status: args.status,
       brief: args.brief,
-    });
+    } : undefined);
     if (args.reply) {
       const [id, message] = args.reply;
       const note = annotations.find((item) => item.id === id);
       if (!note) throw new Error(`Annotation not found in supplied documents: ${id}`);
-      console.log(JSON.stringify(await store.reply(note.file, id, message)));
+      console.log(JSON.stringify(await store.reply(note.file, id, message, {
+        author: "agent",
+        resolve: Boolean(args.resolveWithReply),
+      })));
+    } else if (args.resolveNote) {
+      const [id, summary] = args.resolveNote;
+      const note = annotations.find((item) => item.id === id);
+      if (!note) throw new Error(`Annotation not found in supplied documents: ${id}`);
+      console.log(JSON.stringify(await store.setResolved(note.file, id, {
+        resolved: true,
+        resolution: summary,
+        by: "agent",
+      })));
+    } else if (args.reopenNote) {
+      const id = args.reopenNote;
+      const note = annotations.find((item) => item.id === id);
+      if (!note) throw new Error(`Annotation not found in supplied documents: ${id}`);
+      console.log(JSON.stringify(await store.setResolved(note.file, id, {
+        resolved: false,
+        by: "agent",
+      })));
     } else {
       console.log(JSON.stringify({ root: serveRoot, annotationsDir: dir, annotations }, null, 2));
     }
